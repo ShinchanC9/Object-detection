@@ -1,15 +1,17 @@
-# Virtual environment & caches (kept locally on D: drive)
+# Local environment, caches, and downloaded weights
 .venv/
 .cache/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-
-# Downloaded pretrained OCR model weights (auto-downloaded on first run)
 models/*.pth
 models/*.zip
 
-# IDE & OS files
+# Generated test images & visual outputs (recreated by tests/run_demos.py)
+tests/sample_images/
+reports/outputs/
+
+# IDE & OS
 .vscode/
 .idea/
 Thumbs.db
