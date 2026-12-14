@@ -1,0 +1,93 @@
+{
+  "rate_setting_wpm": 190,
+  "urgent_rate_wpm": 250,
+  "volume": 0.05,
+  "voice": "system default",
+  "engine_init_ms": 164,
+  "sentences": [
+    {
+      "type": "obstacle_critical",
+      "text": "Stop. Obstacle, 40 centimetres.",
+      "words": 4,
+      "seconds": 3.077,
+      "effective_wpm": 78,
+      "completed": true
+    },
+    {
+      "type": "obstacle_warning",
+      "text": "Obstacle ahead, 1.2 metres.",
+      "words": 4,
+      "seconds": 2.739,
+      "effective_wpm": 88,
+      "completed": true
+    },
+    {
+      "type": "object_single",
+      "text": "Person ahead, 2 metres.",
+      "words": 4,
+      "seconds": 2.271,
+      "effective_wpm": 106,
+      "completed": true
+    },
+    {
+      "type": "object_group",
+      "text": "Two chairs on your left.",
+      "words": 5,
+      "seconds": 1.755,
+      "effective_wpm": 171,
+      "completed": true
+    },
+    {
+      "type": "hazard",
+      "text": "Car on your right.",
+      "words": 4,
+      "seconds": 1.487,
+      "effective_wpm": 161,
+      "completed": true
+    },
+    {
+      "type": "ocr_sign",
+      "text": "Computer Science Department. Second floor, Block B.",
+      "words": 7,
+      "seconds": 4.198,
+      "effective_wpm": 100,
+      "completed": true
+    },
+    {
+      "type": "ocr_room",
+      "text": "Room C S 204. A I and Robotics Lab.",
+      "words": 9,
+      "seconds": 4.16,
+      "effective_wpm": 130,
+      "completed": true
+    },
+    {
+      "type": "ocr_notice",
+      "text": "Final Year Project Review is scheduled on 18 December at 10:30 AM in Seminar Hall.",
+      "words": 15,
+      "seconds": 5.021,
+      "effective_wpm": 179,
+      "completed": true
+    },
+    {
+      "type": "status",
+      "text": "Camera connected.",
+      "words": 2,
+      "seconds": 1.526,
+      "effective_wpm": 79,
+      "completed": true
+    },
+    {
+      "type": "warning",
+      "text": "Distance sensor not responding. Walk carefully.",
+      "words": 6,
+      "seconds": 3.465,
+      "effective_wpm": 104,
+      "completed": true
+    }
+  ],
+  "mean_seconds": 2.97,
+  "critical_alert_seconds": 3.077,
+  "interrupt_latency_ms": 37,
+  "urgent_alert_after_interrupt_ms": 72
+}

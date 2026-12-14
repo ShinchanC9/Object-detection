@@ -1,0 +1,75 @@
+{
+  "simultaneous": {
+    "spoken_order": [
+      "Stop. Obstacle, 40 centimetres.",
+      "Bicycle on your right.",
+      "Door on your left. Person ahead. Person on your left.",
+      "EXIT",
+      "Camera connected."
+    ],
+    "stats": {
+      "submitted": 5,
+      "spoken": 5,
+      "suppressed_duplicate": 0,
+      "replaced": 0,
+      "expired": 0,
+      "interrupted": 0,
+      "dropped_overflow": 0
+    },
+    "passed": true
+  },
+  "urgent_during_ocr": {
+    "critical_wait_ms": 0,
+    "ocr_interrupted": true,
+    "ocr_resumed_after_warning": true,
+    "passed": true
+  },
+  "duplicates": {
+    "frames_with_person": 20,
+    "times_announced": 2,
+    "suppressed": 18,
+    "passed": true
+  },
+  "disconnections": {
+    "announced": [
+      "Object detection is not available.",
+      "Smart spectacles ready.",
+      "Distance sensor not responding. Walk carefully.",
+      "Camera disconnected.",
+      "Shutting down."
+    ],
+    "passed": true
+  },
+  "continuous": {
+    "runtime_sec": 60.7,
+    "tts": "console",
+    "detector": "simulated",
+    "detection_runs": 118,
+    "camera_frames": 593,
+    "sensor_readings": 457,
+    "alerts": {
+      "submitted": 283,
+      "spoken": 29,
+      "suppressed_duplicate": 248,
+      "replaced": 25,
+      "expired": 2,
+      "interrupted": 6,
+      "dropped_overflow": 0
+    },
+    "queue_wait_sec": {
+      "max": 8.594,
+      "mean": 0.584,
+      "by_priority_max": {
+        "LOW": 8.594,
+        "HIGH": 1.125,
+        "NORMAL": 1.234,
+        "CRITICAL": 0.016
+      }
+    },
+    "errors": [],
+    "ocr_requests": 3,
+    "ocr_texts_read": 3,
+    "critical_spoken": 5,
+    "passed": true
+  }
+}
