@@ -102,7 +102,10 @@ Voice assistance plus the central program that connects the camera, object detec
 voice\
 ├── tts_engine.py       # Task 1: pyttsx3 engine on its own thread (rate, volume, voice, interrupt) + console fallback
 ├── alert_manager.py    # Task 3: priority queue, duplicate suppression, stale-message expiry, preemption
-└── announcer.py        # Task 2: spoken sentences for objects, obstacles, OCR text, status, warnings
+├── announcer.py        # Task 2: spoken sentences for objects, obstacles, OCR text, status, warnings
+├── audio_output.py     # low-latency mixer (sounddevice, WASAPI): speech clips + beeps play together
+├── phrase_cache.py     # fixed warnings pre-rendered once to WAV, silence trimmed, played from memory
+└── earcons.py          # proximity beeps (parking-sensor style), panned left/right
 integration\
 ├── main.py             # Task 5: central application (python -m integration.main)
 ├── camera.py           # Member 1: threaded ESP32-CAM / webcam reader with auto-reconnect
@@ -113,8 +116,9 @@ demos\
 ├── tts_test.py             # Task 1: pronunciation & latency test on the real voice
 └── evaluate_integration.py # Task 6: system test scenarios -> reports\integration_test_report.md
 tests\
-├── test_voice_alerts.py    # priority, duplicates, preemption, formatting
-└── test_integration.py     # parsers, adapters, full simulated system, disconnections
+├── test_voice_alerts.py    # priority, duplicates, preemption, formatting, directions, track IDs
+├── test_integration.py     # parsers, adapters, full simulated system, disconnections
+└── test_audio_latency.py   # silence trimming, phrase cache, beeps, clip playback
 ```
 
 ## Running
@@ -125,7 +129,7 @@ pip install -r requirements.txt
 # No hardware at all: simulated camera, sensor and detector
 python -m integration.main --camera sim --sensor sim --detector sim
 
-# Real spectacles: ESP32-CAM stream + distance sensor on COM3
+# Real spectacles: ESP32-CAM stream + VL53L0X sensors (via ESP32) on COM3
 python -m integration.main --camera http://192.168.4.1:81/stream --sensor COM3
 
 # Laptop webcam, headless, 60 s, with event log and summary report
@@ -133,31 +137,76 @@ python -m integration.main --camera 0 --sensor none --no-display --duration 60 -
 ```
 
 Keys: **r** = read text (OCR), **q** = quit. If the ESP32 sends a line `OCR` over serial (for example from a push button), it also triggers text reading.
+Options: `--no-beeps`, `--no-clips` (speak everything live), `--detector yolo` (YOLOv8n + ByteTrack fallback).
 
 ## Alert priorities (Task 3)
 
 | Priority | Examples | Behaviour |
 |---|---|---|
-| CRITICAL | "Stop. Obstacle, 40 centimetres." (< 60 cm) | Interrupts anything, spoken faster (250 wpm) |
-| HIGH | "Obstacle ahead, 1.2 metres.", "Car on your right.", "Camera disconnected." | Interrupts objects/status, waits for OCR text |
+| CRITICAL | "Stop. Obstacle, 40 centimetres." (front < 60 cm) | Interrupts anything, spoken faster (250 wpm) |
+| HIGH | "Obstacle ahead, 1.2 metres." (front < 120 cm), "Obstacle on your left, 30 centimetres." (side < 50 cm), "Car on your right.", "Camera disconnected." | Interrupts objects/status, waits for OCR text |
 | NORMAL | "Person ahead, 2 metres. Two chairs on your left.", OCR text | Objects dropped if > 4 s old; OCR text never dropped and resumes after interruptions |
 | LOW | "Camera connected.", "Reading text. Hold still." | Spoken when nothing more important is waiting |
 
-- **Duplicate prevention:** the same object or position is repeated only after 8 s. The same obstacle level is repeated after 3 s (danger persists). Status messages are repeated after 15 s.
+- **Duplicate prevention:** with ByteTrack IDs, a tracked object is announced once while it stays tracked, even if it moves across the view. Without IDs, the same object/position is repeated only after 8 s. Each obstacle direction and level is repeated after 3 s (danger persists). Status messages are repeated after 15 s.
 - **No pile-up:** objects in one frame become a single sentence (3 closest). A newer frame's sentence replaces an unspoken older one, and the queue is bounded.
 - All thresholds are in `config.py` (Member 4 section) and can be overridden with environment variables (`SMARTSPECTACLES_TTS_RATE`, `SMARTSPECTACLES_SERIAL_PORT`, ...).
 
-## Interfaces expected from other members
+## Interfaces expected from other members (team spec formats)
 
-- **Member 1 (camera):** an MJPEG/HTTP stream URL that `cv2.VideoCapture` can open (default `http://192.168.4.1:81/stream`).
-- **Member 2 (object detection):** a class with `detect(frame)`, placed at `detection/object_detector.py` → `ObjectDetector` (auto-detected), or passed as `--detector package.module:ClassName`. Preferred output: `[{"label": "person", "confidence": 0.91, "bbox": [x1, y1, x2, y2]}]`. YOLO-style `name/conf/xyxy` and `(label, conf, bbox)` tuples are also accepted. Without it, `pip install ultralytics` enables YOLOv8n as a fallback.
-- **Member 3 (OCR):** used as documented above (`TextReader.select_suitable_frame` + `read_text`).
-- **Distance sensor firmware:** one reading per line at 115200 baud, in cm: `85`, `D:85`, `{"distance_cm": 85}` (`mm`/`m` units accepted). `0` / negative values are treated as sensor errors.
+- **Member 1, camera:** an MJPEG/HTTP stream URL that `cv2.VideoCapture` can open (default `http://192.168.4.1:81/stream`).
+- **Member 1, VL53L0X sensors:** one JSON line per reading at 115200 baud, in cm:
+  `{"front_distance": 65, "left_distance": 110, "right_distance": 90}`. Also accepted: `F:65,L:110,R:90`, or a single number (front).
+  8190/8191 (out of range) = clear; `0`/negative = sensor error (ignored).
+- **Member 2, object detection:** `detect(frame)` in `detection/object_detection.py` (class `ObjectDetector`, or a function `detect_objects` / `detect`) is auto-detected; or pass `--detector package.module:Name`.
+  The spec format `[{"object": "person", "confidence": 0.91, "track_id": 1}]` works. **Please also include `"bbox": [x1, y1, x2, y2]`.** Without it, objects can only be announced as "ahead", not "on your left/right".
+- **Member 3, OCR:** `TextReader.read_text(frame, preprocess_mode=...)`. The app uses one `clahe` pass and falls back to `auto` only if no text is found.
+
+## Latency (Task 6)
+
+Where the time goes, and what the app does about it:
+
+| Path | Measure | Result on this laptop |
+|---|---|---|
+| Obstacle → **beep** | beep fires on the sensor reading itself; WASAPI output | ~20 ms + 22 ms audio latency |
+| Obstacle → **spoken warning starts** | pre-rendered clip, priority queue, preemption | 93 ms median (real audio run) |
+| Critical warning length | clip with SAPI padding removed, 250 wpm | 3.16 s → **1.69 s** |
+| Object → announcement | detection on every new frame (was every 0.5 s), YOLO `imgsz=416`, FP16 on CUDA | 0.28 s median (simulated detector) |
+| OCR | one CLAHE pass instead of up to 3; EasyOCR uses CUDA if available | ~3× faster when the first pass succeeds |
+
+### Before vs after (latency optimization)
+
+Measured on the same laptop (Windows 11, Realtek headphones, Microsoft David voice). The real-audio rows come from `demos/tts_test.py` and a 20 s run of `integration.main` on simulated hardware.
+
+| Metric | Before | After | Change |
+|---|---:|---:|---|
+| Obstacle → first audio cue | ~1 s (speech only) | **~40 ms** (beep) | new: parking-sensor beeps |
+| Sensor reading → spoken warning starts | ~1 s (SAPI start padding) | **93 ms** median | pre-rendered clips |
+| "Stop. Obstacle, 40 centimetres." duration | 3.16 s (live SAPI) | **1.69 s** (clip) | −47% |
+| "Obstacle ahead, 1.2 metres." duration | 2.76 s | **2.02 s** | −27% |
+| "Camera connected." duration | 1.52 s | **0.81 s** | −47% |
+| "Distance sensor not responding. Walk carefully." | 3.47 s | **2.34 s** | −33% |
+| Audio output latency | 93 ms (MME) | **22 ms** (WASAPI) | −76% |
+| Object detection frequency | every 0.5 s (0–500 ms waiting) | **every new frame** | up to −500 ms |
+| Detection runs in a 60 s test | 118 | **591** | 5× |
+| OCR passes per request | up to 3 (`auto`) | **1** (`clahe`), `auto` only as fallback | up to 3× faster |
+| Obstacle directions handled | front only | **front, left, right** | VL53L0X × 3 |
+| Repeat announcements of a moving, tracked person | repeated per position | **once** (ByteTrack ID) | fewer interruptions |
+
+Re-measure with `python demos/tts_test.py` (real voice) and `python demos/evaluate_integration.py` (pipeline).
+The pre-rendered phrases (34) are generated on first start in about 0.5 s and stored in `.cache/phrases/`.
+
+### Recommendations for Member 1 (firmware), the biggest remaining delays
+
+- **GC2145 has no hardware JPEG encoder**: frames are compressed in software. Stream **QVGA (320×240)** for detection, and add a `/capture` endpoint with a larger still for OCR.
+- `WiFi.setSleep(false)`: Wi-Fi power-save adds 100+ ms spikes. Join the laptop's hotspot on a fixed channel.
+- Camera config: `fb_count = 2`, `grab_mode = CAMERA_GRAB_LATEST` (always send the newest frame).
+- VL53L0X: continuous mode with a **20 ms timing budget** and a median of 3 samples at most (longer filters add lag). Send one JSON line per reading over USB serial (or UDP if wireless), not HTTP polling.
 
 ## Testing (Task 6)
 
 ```powershell
-python -m pytest tests/test_voice_alerts.py tests/test_integration.py -v   # 39 tests, no hardware needed
+python -m pytest tests/test_voice_alerts.py tests/test_integration.py tests/test_audio_latency.py -v   # 53 tests, no hardware needed
 python demos/tts_test.py --volume 0.5                                     # real voice latency -> reports/tts_latency.json
 python demos/evaluate_integration.py --duration 300                       # -> reports/integration_test_report.md
 ```

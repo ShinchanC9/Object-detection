@@ -65,16 +65,25 @@ ALERT_TTL_SEC = {
 }
 ALERT_MAX_QUEUE = 20
 
-# Distance sensor (Task 4, ESP32 / Arduino over serial)
+# Low-latency audio (beeps + pre-rendered phrase clips, needs `sounddevice`)
+AUDIO_SAMPLE_RATE = 22050  # SAPI5 renders at this rate
+PHRASE_CACHE_DIR = PROJECT_ROOT / ".cache" / "phrases"  # rendered once, reused every run
+CLIP_MAX_PAUSE_SEC = 0.15  # pauses inside a pre-rendered clip are shortened to this
+BEEP_VOLUME = 0.35
+
+# Distance sensors (Member 1: VL53L0X time-of-flight, front/left/right, over serial)
 SERIAL_PORT = os.environ.get("SMARTSPECTACLES_SERIAL_PORT", "COM3")
 SERIAL_BAUDRATE = int(os.environ.get("SMARTSPECTACLES_SERIAL_BAUD", 115200))
 SENSOR_STALE_SEC = 2.0  # no reading for this long -> sensor considered lost
-DISTANCE_CRITICAL_CM = 60.0  # "Stop" alert
-DISTANCE_WARNING_CM = 150.0  # "Obstacle ahead" alert
-DISTANCE_MAX_VALID_CM = 400.0  # HC-SR04 style sensors are unreliable beyond this
+DISTANCE_CRITICAL_CM = 60.0  # front: "Stop" alert + fast beeping
+DISTANCE_WARNING_CM = 120.0  # front: "Obstacle ahead" alert + slow beeping
+SIDE_WARNING_CM = 50.0  # left/right: only close obstacles matter (they don't block the path)
+DISTANCE_MAX_VALID_CM = 200.0  # VL53L0X is unreliable beyond ~2 m
+SENSOR_OUT_OF_RANGE_CM = 819.0  # VL53L0X reports 8190/8191 mm when nothing is in range
 
-# Object detection (Member 2 integration)
-DETECTION_INTERVAL_SEC = 0.5
+# Object detection (Member 2 integration: YOLOv8n + ByteTrack)
+DETECTION_INTERVAL_SEC = 0.0  # 0 = run on every new camera frame (GPU); raise on slow CPUs
+YOLO_IMGSZ = 416  # smaller input = faster; ESP32-CAM frames are only 320-640 px wide
 DETECTION_MIN_CONFIDENCE = 0.5
 HAZARD_LABELS = {"car", "bus", "truck", "motorcycle", "motorbike", "bicycle", "train"}
 CLOSE_OBJECT_AREA_RATIO = 0.30  # bbox covering >30% of frame = very close

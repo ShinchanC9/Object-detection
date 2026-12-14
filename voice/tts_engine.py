@@ -72,6 +72,9 @@ class Pyttsx3Engine(SpeechEngine):
         self._closed = False
         self._init_error: Optional[BaseException] = None
         self.voices: list[str] = []
+        self.voice_id = "default"
+        self.rate = int(rate)
+        self.volume = max(0.0, min(1.0, float(volume)))
         self._thread = threading.Thread(
             target=self._run, args=(rate, volume, voice), name="tts-pyttsx3", daemon=True
         )
@@ -104,6 +107,7 @@ class Pyttsx3Engine(SpeechEngine):
                 match = next((v for v in available if voice.lower() in v.name.lower()), None)
                 if match is not None:
                     engine.setProperty("voice", match.id)
+            self.voice_id = str(engine.getProperty("voice"))
             engine.startLoop(False)
         except BaseException as exc:  # noqa: BLE001 - reported to the constructor
             self._init_error = exc
@@ -119,6 +123,31 @@ class Pyttsx3Engine(SpeechEngine):
                 if kind == "prop":
                     name, value = payload  # type: ignore[misc]
                     engine.setProperty(name, value)
+                    continue
+                if kind == "save":
+                    text, path, rate_override, done = payload  # type: ignore[misc]
+                    base_rate = engine.getProperty("rate")
+                    base_volume = engine.getProperty("volume")
+                    try:
+                        # Always render at full volume; volume is applied at playback,
+                        # so silence trimming sees the real speech level
+                        engine.setProperty("volume", 1.0)
+                        if rate_override:
+                            engine.setProperty("rate", int(rate_override))
+                        engine.save_to_file(text, path)
+                        while True:
+                            engine.iterate()
+                            if pythoncom is not None:
+                                pythoncom.PumpWaitingMessages()
+                            if not engine.isBusy():
+                                break
+                            time.sleep(self._POLL_SEC)
+                        done.put(None)
+                    except Exception as exc:  # noqa: BLE001 - reported to the caller
+                        done.put(exc)
+                    finally:
+                        engine.setProperty("rate", base_rate)
+                        engine.setProperty("volume", base_volume)
                     continue
                 text, should_stop, rate_override, done = payload  # type: ignore[misc]
                 self._interrupt.clear()  # a stale interrupt never affects a new utterance
@@ -167,11 +196,23 @@ class Pyttsx3Engine(SpeechEngine):
     def interrupt(self) -> None:
         self._interrupt.set()
 
+    def render_to_file(self, text: str, path: str, rate: Optional[int] = None) -> None:
+        """Render ``text`` to a WAV file with the same voice (used by the phrase cache)."""
+        if self._closed:
+            raise RuntimeError("engine closed")
+        done: "queue.Queue[Optional[BaseException]]" = queue.Queue(maxsize=1)
+        self._requests.put(("save", (text, path, rate, done)))
+        error = done.get()
+        if error is not None:
+            raise error
+
     def set_rate(self, words_per_minute: int) -> None:
+        self.rate = int(words_per_minute)
         self._requests.put(("prop", ("rate", int(words_per_minute))))
 
     def set_volume(self, volume: float) -> None:
-        self._requests.put(("prop", ("volume", max(0.0, min(1.0, float(volume))))))
+        self.volume = max(0.0, min(1.0, float(volume)))
+        self._requests.put(("prop", ("volume", self.volume)))
 
     def close(self) -> None:
         if not self._closed:
@@ -228,6 +269,55 @@ class ConsoleEngine(SpeechEngine):
 
     def set_rate(self, words_per_minute: int) -> None:
         self.rate = int(words_per_minute)
+
+
+class ClipSpeechEngine(SpeechEngine):
+    """Plays pre-rendered clips for fixed phrases (fast) and speaks everything else live.
+
+    ``live`` must support ``render_to_file`` (Pyttsx3Engine). Clips play on the
+    mixer's ``speech`` channel and can be interrupted within one audio block.
+    """
+
+    name = "pyttsx3+clips"
+
+    def __init__(self, live: "Pyttsx3Engine", mixer, cache) -> None:
+        self.live = live
+        self.mixer = mixer
+        self.cache = cache
+        self.base_rate = live.rate
+        self._interrupt = threading.Event()
+        self.clip_hits = 0
+        self.live_fallbacks = 0
+
+    def speak(
+        self, text: str, should_stop: Optional[Callable[[], bool]] = None, rate: Optional[int] = None
+    ) -> bool:
+        clip = self.cache.get(text, rate or self.base_rate)
+        if clip is None:
+            self.live_fallbacks += 1
+            return self.live.speak(text, should_stop=should_stop, rate=rate)
+        self.clip_hits += 1
+        self._interrupt.clear()
+        handle = self.mixer.play(clip, "speech", volume=self.live.volume)
+        while not handle.wait(0.005):
+            if self._interrupt.is_set() or (should_stop is not None and should_stop()):
+                self.mixer.stop("speech")
+                return False
+        return not handle.stopped
+
+    def interrupt(self) -> None:
+        self._interrupt.set()
+        self.live.interrupt()
+
+    def set_rate(self, words_per_minute: int) -> None:
+        self.base_rate = int(words_per_minute)
+        self.live.set_rate(words_per_minute)
+
+    def set_volume(self, volume: float) -> None:
+        self.live.set_volume(volume)
+
+    def close(self) -> None:
+        self.live.close()
 
 
 def create_engine(backend: str = "auto", **kwargs) -> SpeechEngine:

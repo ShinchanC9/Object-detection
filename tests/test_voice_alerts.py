@@ -192,14 +192,62 @@ def test_concurrent_submissions_from_many_threads():
 # ---------------------------------------------------------------- announcer formatting
 def test_distance_thresholds_and_wording():
     mgr, engine, _ = make_manager()
-    ann = Announcer(mgr, critical_cm=60, warning_cm=150)
-    assert ann.announce_distance(300) is None
-    assert ann.announce_distance(None) is None
-    assert ann.announce_distance(0) is None  # sensor error value
-    warn = ann.announce_distance(120)
-    crit = ann.announce_distance(42)
-    assert warn.priority == Priority.HIGH and warn.text == "Obstacle ahead, 1.2 metres."
+    ann = Announcer(mgr, critical_cm=60, warning_cm=120, side_warning_cm=50)
+    assert ann.announce_distance(180) == []  # front, beyond warning distance
+    assert ann.announce_distance(None) == []
+    assert ann.announce_distance(0) == []  # sensor error value
+    [warn] = ann.announce_distance(96)
+    [crit] = ann.announce_distance(42)
+    assert warn.priority == Priority.HIGH and warn.text == "Obstacle ahead, 1 metre."
     assert crit.priority == Priority.CRITICAL and crit.text == "Stop. Obstacle, 40 centimetres."
+
+
+def test_directional_distances():
+    mgr, engine, _ = make_manager()
+    ann = Announcer(mgr, critical_cm=60, warning_cm=120, side_warning_cm=50)
+    alerts = ann.announce_distance({"front": 150.0, "left": 33.0, "right": None}, source_time=999.0)
+    assert [(a.text, a.priority) for a in alerts] == [("Obstacle on your left, 30 centimetres.", Priority.HIGH)]
+    assert alerts[0].source_time == 999.0
+    assert ann.announce_distance({"left": 80.0, "right": 47.0})[0].text == "Obstacle on your right, 50 centimetres."
+    # each direction has its own key: a wall on the left doesn't hide a new obstacle in front
+    [front] = ann.announce_distance({"front": 50.0, "left": 33.0})
+    assert front.priority == Priority.CRITICAL
+
+
+def test_phrase_vocabulary_covers_every_obstacle_message():
+    mgr, _, _ = make_manager()
+    ann = Announcer(mgr)
+    vocab = dict(ann.phrase_vocabulary())
+    for cm in (5, 42, 59.4, 61, 99, 119):
+        [alert] = Announcer(make_manager()[0]).announce_distance(cm)
+        assert alert.text in vocab, alert.text
+    assert vocab["Stop. Obstacle, 40 centimetres."] == Priority.CRITICAL
+    assert "Camera disconnected." in vocab
+    assert len(vocab) < 60  # small enough to pre-render at startup
+
+
+def test_tracked_object_not_repeated_when_it_moves():
+    mgr, engine, clock = make_manager(cooldowns={"object": 8.0})
+    ann = Announcer(mgr)
+    person = {"label": "person", "confidence": 0.9, "track_id": 7}
+    ann.announce_objects([{**person, "bbox": [20, 100, 120, 470]}], 640, 480)  # on the left
+    drain(mgr)
+    clock.advance(1.0)
+    # same ByteTrack ID, now in the middle: not announced again
+    assert ann.announce_objects([{**person, "bbox": [280, 100, 360, 470]}], 640, 480) == []
+    # a new person (new ID) is announced
+    [alert] = ann.announce_objects([{**person, "bbox": [280, 100, 360, 470]},
+                                     {"label": "person", "confidence": 0.9, "track_id": 8,
+                                      "bbox": [500, 100, 600, 470]}], 640, 480)
+    assert alert.text == "Person on your right."
+
+
+def test_spec_format_detection_without_bbox():
+    mgr, engine, _ = make_manager()
+    ann = Announcer(mgr)
+    [alert] = ann.announce_objects([{"label": "person", "confidence": 0.91, "bbox": None, "track_id": 1}],
+                                   640, 480, distance_cm=150)
+    assert alert.text == "Person ahead, 1.5 metres."
 
 
 def test_object_grouping_positions_and_hazards():

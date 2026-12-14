@@ -12,11 +12,20 @@ Simulated camera, distance sensor and detector, and an OCR stub with EasyOCR-lik
 
 ## 1. Continuous operation
 
-- Runtime: 60.7 s, camera frames: 593, detection runs: 118, sensor readings: 457
+- Runtime: 62.6 s, camera frames: 592, detection runs: 591, sensor readings: 452
 - OCR requests: 3, texts read aloud: 3
-- Alerts: {"submitted": 283, "spoken": 29, "suppressed_duplicate": 248, "replaced": 25, "expired": 2, "interrupted": 6, "dropped_overflow": 0}
-- Queue wait before speaking (s), max per priority: {"LOW": 8.594, "HIGH": 1.125, "NORMAL": 1.234, "CRITICAL": 0.016}
+- Alerts: {"submitted": 591, "spoken": 29, "suppressed_duplicate": 721, "replaced": 71, "expired": 4, "interrupted": 13, "dropped_overflow": 0}
+- Queue wait before speaking (s), max per priority: {"LOW": 17.375, "HIGH": 3.672, "NORMAL": 2.484, "CRITICAL": 0.032}
 - Errors: none
+
+### Latency: data captured -> speech starts
+
+Measured from the moment a sensor reading or camera frame arrives until its announcement starts playing (queueing + priority handling; audio device latency not included, see `reports/tts_latency.json`). Obstacle beeps start on the reading itself, before any speech.
+
+| Source | Median (s) | 95th percentile (s) | Announcements |
+|---|---:|---:|---:|
+| object | 0.281 | 3.672 | 17 |
+| obstacle | 0.032 | 1.234 | 16 |
 
 ## 2. Multiple simultaneous detections
 
@@ -30,7 +39,7 @@ Six objects, an obstacle at 45 cm, OCR text and a status message, all submitted 
 
 ## 3. Urgent alert during OCR reading
 
-- Critical obstacle alert waited **0 ms** before speaking
+- Critical obstacle alert waited **15 ms** before speaking
 - OCR text interrupted: True, re-read after the warning: True
 
 ## 4. Duplicate prevention

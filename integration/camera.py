@@ -113,6 +113,13 @@ class CameraStream:
                 return None, self._frame_id
             return self._recent[-1], self._frame_id
 
+    def get_latest_timed(self) -> tuple[Optional[np.ndarray], int, float]:
+        """(newest frame or None, frame id, monotonic time it arrived): for latency tracking."""
+        with self._lock:
+            if not self._recent or (time.monotonic() - self._frame_time) > self.stale_after:
+                return None, self._frame_id, self._frame_time
+            return self._recent[-1], self._frame_id, self._frame_time
+
     def get_burst(self) -> list[np.ndarray]:
         """Recent frames for Member 3's ``TextReader.select_suitable_frame``."""
         with self._lock:

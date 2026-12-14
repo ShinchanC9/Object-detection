@@ -1,15 +1,16 @@
 """Turns module outputs into short spoken announcements (Member 4, Task 2).
 
 Inputs follow the formats agreed between team members:
-* Object detection (Member 2): ``[{"label": str, "confidence": float, "bbox": [x1, y1, x2, y2]}, ...]``
-* Distance sensor:             distance in centimetres (float) or None
+* Object detection (Member 2): ``[{"label": str, "confidence": float, "bbox": [x1, y1, x2, y2] | None,
+                                 "track_id": int | None}, ...]``  (see integration/detector.py)
+* Distance sensors (Member 1):  ``{"front": cm | None, "left": ..., "right": ...}`` or one float (front)
 * OCR (Member 3):              ``{"text": str, "confidence": float}``
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence, Union
 
 from config import (
     CLOSE_OBJECT_AREA_RATIO,
@@ -18,6 +19,7 @@ from config import (
     DISTANCE_MAX_VALID_CM,
     DISTANCE_WARNING_CM,
     HAZARD_LABELS,
+    SIDE_WARNING_CM,
 )
 from voice.alert_manager import Alert, AlertManager, Priority
 
@@ -37,6 +39,7 @@ STATUS_MESSAGES: dict[str, tuple[str, Priority]] = {
     "ocr_started": ("Reading text. Hold still.", Priority.LOW),
 }
 ACKNOWLEDGEMENT_EVENTS = {"ocr_started"}
+NO_TEXT_MESSAGE = "No readable text found. Try moving closer or improving the light."
 
 
 def number_to_words(n: int) -> str:
@@ -61,8 +64,9 @@ def pluralize(label: str, count: int) -> str:
 
 def describe_distance(distance_cm: float) -> str:
     """Speak distances the way a person would: centimetres when close, metres beyond."""
-    if distance_cm < 100:
-        return f"{int(round(distance_cm / 10.0) * 10) or 10} centimetres"
+    centimetres = int(round(distance_cm / 10.0) * 10) or 10
+    if centimetres < 100:
+        return f"{centimetres} centimetres"
     metres = round(distance_cm / 100.0, 1)
     if metres == int(metres):
         metres_text = str(int(metres))
@@ -92,33 +96,67 @@ class Announcer:
         warning_cm: float = DISTANCE_WARNING_CM,
         min_detection_confidence: float = DETECTION_MIN_CONFIDENCE,
         max_scene_items: int = 3,
+        side_warning_cm: float = SIDE_WARNING_CM,
     ) -> None:
         self.alerts = alerts
+        self.side_warning_cm = side_warning_cm
         self.max_scene_items = max_scene_items
         self.critical_cm = critical_cm
         self.warning_cm = warning_cm
         self.min_detection_confidence = min_detection_confidence
 
     # ---------------------------------------------------------- obstacles
-    def announce_distance(self, distance_cm: Optional[float]) -> Optional[Alert]:
-        """Warn about the nearest obstacle reported by the distance sensor."""
+    def obstacle_message(self, direction: str, distance_cm: Optional[float]) -> Optional[tuple[str, Priority, str]]:
+        """(text, priority, key) for one sensor direction, or None if nothing to say."""
         if distance_cm is None or distance_cm <= 0 or distance_cm > DISTANCE_MAX_VALID_CM:
             return None
-        if distance_cm < self.critical_cm:
-            return self.alerts.submit(
-                f"Stop. Obstacle, {describe_distance(distance_cm)}.",
-                Priority.CRITICAL,
-                category="obstacle",
-                key="obstacle:critical",
-            )
-        if distance_cm < self.warning_cm:
-            return self.alerts.submit(
-                f"Obstacle ahead, {describe_distance(distance_cm)}.",
-                Priority.HIGH,
-                category="obstacle",
-                key="obstacle:warning",
-            )
+        spoken = describe_distance(distance_cm)
+        if direction == "front":
+            if distance_cm < self.critical_cm:
+                return f"Stop. Obstacle, {spoken}.", Priority.CRITICAL, "obstacle:front:critical"
+            if distance_cm < self.warning_cm:
+                return f"Obstacle ahead, {spoken}.", Priority.HIGH, "obstacle:front:warning"
+        elif direction in ("left", "right") and distance_cm < self.side_warning_cm:
+            return f"Obstacle on your {direction}, {spoken}.", Priority.HIGH, f"obstacle:{direction}"
         return None
+
+    def announce_distance(
+        self,
+        readings: Union[float, dict[str, Optional[float]], None],
+        source_time: Optional[float] = None,
+    ) -> list[Alert]:
+        """Warn about obstacles from the front/left/right distance sensors.
+
+        Front obstacles block the path: "Stop" below ``critical_cm``, a warning below
+        ``warning_cm``. Side obstacles are only announced when close (``side_warning_cm``).
+        Each direction has its own duplicate key, so a wall on the left doesn't hide
+        a new obstacle in front.
+        """
+        if not isinstance(readings, dict):
+            readings = {"front": readings}
+        queued = []
+        for direction in ("front", "left", "right"):
+            message = self.obstacle_message(direction, readings.get(direction))
+            if message is None:
+                continue
+            text, priority, key = message
+            alert = self.alerts.submit(text, priority, category="obstacle", key=key, source_time=source_time)
+            if alert is not None:
+                queued.append(alert)
+        return queued
+
+    def phrase_vocabulary(self) -> list[tuple[str, Priority]]:
+        """Every fixed sentence the system can say, for pre-rendering as low-latency audio clips."""
+        phrases: dict[str, Priority] = {}
+        for cm in range(1, int(DISTANCE_MAX_VALID_CM) + 1):
+            for direction in ("front", "left", "right"):
+                message = self.obstacle_message(direction, float(cm))
+                if message is not None:
+                    phrases.setdefault(message[0], message[1])
+        for text, priority in STATUS_MESSAGES.values():
+            phrases.setdefault(text, priority)
+        phrases.setdefault(NO_TEXT_MESSAGE, Priority.NORMAL)
+        return list(phrases.items())
 
     # ---------------------------------------------------------- objects
     def announce_objects(
@@ -127,6 +165,7 @@ class Announcer:
         frame_width: int,
         frame_height: int,
         distance_cm: Optional[float] = None,
+        source_time: Optional[float] = None,
     ) -> list[Alert]:
         """Announce detected objects, grouped by label and position.
 
@@ -135,9 +174,11 @@ class Announcer:
         * Other objects are combined into one sentence per frame (the
           ``max_scene_items`` closest), e.g. "Two chairs on your left. Door ahead."
           A newer frame's sentence replaces an unspoken older one.
-        * Duplicate suppression works per (label, position): a person who stays in view
-          is announced once, and a chair appearing on the left is still announced.
-        * If the distance sensor has a reading, objects ahead are announced with that distance.
+        * Duplicate suppression: with ByteTrack ``track_id`` s, an object is announced once
+          while it stays tracked, even if it moves across the view. Without IDs it
+          works per (label, position).
+        * Detections without a bbox are announced as "ahead" (no position known).
+        * If the front distance sensor has a reading, objects ahead are announced with that distance.
         """
         has_distance = distance_cm is not None and 0 < distance_cm <= DISTANCE_MAX_VALID_CM
         frame_area = max(1.0, float(frame_width) * float(frame_height))
@@ -146,9 +187,13 @@ class Announcer:
             if float(det.get("confidence", 0.0)) < self.min_detection_confidence:
                 continue
             label = str(det["label"]).strip().lower()
-            groups[(label, horizontal_position(det["bbox"], frame_width))].append(det)
+            bbox = det.get("bbox")
+            position = horizontal_position(bbox, frame_width) if bbox is not None else "ahead"
+            groups[(label, position)].append(det)
 
         def area_ratio(det: dict[str, Any]) -> float:
+            if det.get("bbox") is None:
+                return 0.0
             x1, y1, x2, y2 = (float(v) for v in det["bbox"])
             return max(0.0, x2 - x1) * max(0.0, y2 - y1) / frame_area
 
@@ -164,20 +209,30 @@ class Announcer:
             count = len(dets)
             very_close = max(area_ratio(d) for d in dets) >= CLOSE_OBJECT_AREA_RATIO
             hazard = label in HAZARD_LABELS
-            key = f"object:{label}:{position}:{'close' if very_close else 'far'}"
+            group_key = f"object:{label}:{position}:{'close' if very_close else 'far'}"
+            track_keys = [f"object:track:{d['track_id']}" for d in dets if d.get("track_id") is not None]
+            # Tracked objects: skip only if every object in the group was already announced
+            dedup_keys = track_keys if len(track_keys) == count else [group_key]
             noun = label if count == 1 else f"{number_to_words(count)} {pluralize(label, count)}"
             text = f"{noun.capitalize()} {'very close ' if very_close else ''}{position}"
             if position == "ahead" and has_distance:
                 text += f", {describe_distance(distance_cm)}"  # type: ignore[arg-type]
             text += "."
 
-            if hazard or (very_close and position == "ahead"):
-                alert = self.alerts.submit(text, Priority.HIGH, category="object", key=key)
+            urgent = hazard or (very_close and position == "ahead")
+            if urgent or len(scene_parts) < self.max_scene_items:
+                if self.alerts.check_duplicate(dedup_keys, "object"):
+                    continue
+            if urgent:
+                alert = self.alerts.submit(
+                    text, Priority.HIGH, category="object", key=group_key, cooldown=0.0,
+                    extra_keys=tuple(track_keys), source_time=source_time,
+                )
                 if alert is not None:
                     queued.append(alert)
-            elif len(scene_parts) < self.max_scene_items and not self.alerts.check_duplicate(key, "object"):
+            elif len(scene_parts) < self.max_scene_items:
                 scene_parts.append(text)
-                scene_keys.append(key)
+                scene_keys.extend([group_key, *track_keys])
 
         if scene_parts:
             alert = self.alerts.submit(
@@ -187,6 +242,7 @@ class Announcer:
                 key="object:scene",
                 cooldown=0.0,  # the parts were already filtered for duplicates
                 extra_keys=tuple(scene_keys),
+                source_time=source_time,
             )
             if alert is not None:
                 queued.append(alert)
@@ -198,7 +254,7 @@ class Announcer:
         text = (ocr_result or {}).get("text", "").strip()
         confidence = float((ocr_result or {}).get("confidence", 0.0))
         if not text:
-            spoken = "No readable text found. Try moving closer or improving the light."
+            spoken = NO_TEXT_MESSAGE
         elif confidence < 0.4:
             spoken = f"Text may be unclear. {text}"
         else:

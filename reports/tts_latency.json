@@ -3,29 +3,29 @@
   "urgent_rate_wpm": 250,
   "volume": 0.05,
   "voice": "system default",
-  "engine_init_ms": 164,
+  "engine_init_ms": 183,
   "sentences": [
     {
       "type": "obstacle_critical",
       "text": "Stop. Obstacle, 40 centimetres.",
       "words": 4,
-      "seconds": 3.077,
-      "effective_wpm": 78,
+      "seconds": 3.163,
+      "effective_wpm": 76,
       "completed": true
     },
     {
       "type": "obstacle_warning",
       "text": "Obstacle ahead, 1.2 metres.",
       "words": 4,
-      "seconds": 2.739,
-      "effective_wpm": 88,
+      "seconds": 2.757,
+      "effective_wpm": 87,
       "completed": true
     },
     {
       "type": "object_single",
       "text": "Person ahead, 2 metres.",
       "words": 4,
-      "seconds": 2.271,
+      "seconds": 2.261,
       "effective_wpm": 106,
       "completed": true
     },
@@ -33,7 +33,7 @@
       "type": "object_group",
       "text": "Two chairs on your left.",
       "words": 5,
-      "seconds": 1.755,
+      "seconds": 1.75,
       "effective_wpm": 171,
       "completed": true
     },
@@ -41,15 +41,15 @@
       "type": "hazard",
       "text": "Car on your right.",
       "words": 4,
-      "seconds": 1.487,
-      "effective_wpm": 161,
+      "seconds": 1.483,
+      "effective_wpm": 162,
       "completed": true
     },
     {
       "type": "ocr_sign",
       "text": "Computer Science Department. Second floor, Block B.",
       "words": 7,
-      "seconds": 4.198,
+      "seconds": 4.192,
       "effective_wpm": 100,
       "completed": true
     },
@@ -57,7 +57,7 @@
       "type": "ocr_room",
       "text": "Room C S 204. A I and Robotics Lab.",
       "words": 9,
-      "seconds": 4.16,
+      "seconds": 4.166,
       "effective_wpm": 130,
       "completed": true
     },
@@ -65,15 +65,15 @@
       "type": "ocr_notice",
       "text": "Final Year Project Review is scheduled on 18 December at 10:30 AM in Seminar Hall.",
       "words": 15,
-      "seconds": 5.021,
-      "effective_wpm": 179,
+      "seconds": 5.011,
+      "effective_wpm": 180,
       "completed": true
     },
     {
       "type": "status",
       "text": "Camera connected.",
       "words": 2,
-      "seconds": 1.526,
+      "seconds": 1.523,
       "effective_wpm": 79,
       "completed": true
     },
@@ -81,13 +81,42 @@
       "type": "warning",
       "text": "Distance sensor not responding. Walk carefully.",
       "words": 6,
-      "seconds": 3.465,
+      "seconds": 3.467,
       "effective_wpm": 104,
       "completed": true
     }
   ],
-  "mean_seconds": 2.97,
-  "critical_alert_seconds": 3.077,
-  "interrupt_latency_ms": 37,
-  "urgent_alert_after_interrupt_ms": 72
+  "mean_seconds": 2.977,
+  "critical_alert_seconds": 3.163,
+  "interrupt_latency_ms": 128,
+  "urgent_alert_after_interrupt_ms": 59,
+  "low_latency_audio": {
+    "available": true,
+    "host_api": "Windows WASAPI",
+    "output_latency_ms": 22.0,
+    "clips_ready": 34,
+    "warm_seconds": 0.11
+  },
+  "pre_rendered_clips": [
+    {
+      "type": "obstacle_critical",
+      "live_seconds": 3.163,
+      "clip_seconds": 1.694
+    },
+    {
+      "type": "obstacle_warning",
+      "live_seconds": 2.757,
+      "clip_seconds": 2.015
+    },
+    {
+      "type": "status",
+      "live_seconds": 1.523,
+      "clip_seconds": 0.81
+    },
+    {
+      "type": "warning",
+      "live_seconds": 3.467,
+      "clip_seconds": 2.338
+    }
+  ]
 }

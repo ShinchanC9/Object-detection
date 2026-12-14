@@ -37,7 +37,7 @@ class FakeOCRReader:
     def select_suitable_frame(self, frames):
         return frames[-1], None
 
-    def read_text(self, frame):
+    def read_text(self, frame, preprocess_mode="auto"):
         time.sleep(2.5)  # typical EasyOCR CPU latency from Member 3's report
         return {"text": "Final Year Project Review is scheduled on 18 December at 10:30 AM in Seminar Hall.",
                 "confidence": 0.84}
@@ -172,6 +172,16 @@ def write_report(results: dict, path: Path) -> None:
         f"- Alerts: {json.dumps(c['alerts'])}",
         f"- Queue wait before speaking (s), max per priority: {json.dumps(c['queue_wait_sec']['by_priority_max'])}",
         f"- Errors: {c['errors'] or 'none'}",
+        "",
+        "### Latency: data captured -> speech starts",
+        "",
+        "Measured from the moment a sensor reading or camera frame arrives until its announcement starts playing "
+        "(queueing + priority handling; audio device latency not included, see `reports/tts_latency.json`). "
+        "Obstacle beeps start on the reading itself, before any speech.",
+        "",
+        "| Source | Median (s) | 95th percentile (s) | Announcements |",
+        "|---|---:|---:|---:|",
+        *[f"| {k} | {v['median']} | {v['p95']} | {v['n']} |" for k, v in c["end_to_end_sec"].items()],
         "",
         "## 2. Multiple simultaneous detections",
         "",
