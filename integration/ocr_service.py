@@ -1,7 +1,8 @@
 """On-demand OCR using Member 3's ``ocr.text_reader.TextReader``.
 
 EasyOCR takes 1.5-4.5 s per image on CPU (see reports/ocr_testing_report.md),
-so reading runs on a worker thread. Obstacle warnings keep working while
+and a fraction of that on a CUDA GPU (TextReader uses the GPU automatically when torch sees one).
+Reading runs on a worker thread. Obstacle warnings keep working while
 text is being recognised. The model loads lazily in the background at startup,
 so the first request isn't delayed by model loading.
 """
@@ -78,7 +79,11 @@ class OCRService:
                         frame, _ = self._reader.select_suitable_frame(frames)
                     else:
                         frame = frames[0]
-                    result = self._reader.read_text(frame)
+                    # One CLAHE pass first (Member 3's report: chosen for 6/6 scene types).
+                    # The 'auto' mode runs up to 3 passes, so it is only the fallback.
+                    result = self._reader.read_text(frame, preprocess_mode="clahe")
+                    if not result.get("text"):
+                        result = self._reader.read_text(frame, preprocess_mode="auto")
                 except Exception as exc:  # noqa: BLE001
                     result = {"text": "", "confidence": 0.0, "error": f"{type(exc).__name__}: {exc}"}
             self.last_result = result

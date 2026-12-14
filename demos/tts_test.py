@@ -43,6 +43,42 @@ SAMPLE_SENTENCES = {
 }
 
 
+def compare_clips(engine: Pyttsx3Engine, rows: list[dict]) -> tuple[list[dict], dict]:
+    """Same fixed sentences played as pre-rendered, silence-trimmed clips (what the app does)."""
+    from voice.alert_manager import AlertManager, Priority
+    from voice.announcer import Announcer
+    from voice.audio_output import create_mixer
+    from voice.phrase_cache import PhraseCache
+    from voice.tts_engine import ClipSpeechEngine
+
+    mixer = create_mixer()
+    if mixer is None:
+        return [], {"available": False}
+    try:
+        cache = PhraseCache(engine.render_to_file, voice_id=engine.voice_id, samplerate=mixer.samplerate)
+        vocab = Announcer(AlertManager(engine)).phrase_vocabulary()
+        t0 = time.perf_counter()
+        count = cache.warm([(t, TTS_URGENT_RATE if p == Priority.CRITICAL else engine.rate) for t, p in vocab])
+        warm_s = time.perf_counter() - t0
+        clips = ClipSpeechEngine(engine, mixer, cache)
+        out = []
+        print(f"\nPre-rendered clips: {count} phrases ready in {warm_s:.2f}s, "
+              f"{mixer.host_api} output latency {mixer.latency_ms} ms")
+        for row in rows:
+            rate = TTS_URGENT_RATE if row["type"] == "obstacle_critical" else engine.rate
+            if cache.get(row["text"], rate) is None:
+                continue
+            t0 = time.perf_counter()
+            clips.speak(row["text"], rate=rate)
+            clip_s = time.perf_counter() - t0
+            out.append({"type": row["type"], "live_seconds": row["seconds"], "clip_seconds": round(clip_s, 3)})
+            print(f"{row['type']:18s} live {row['seconds']:5.2f}s -> clip {clip_s:5.2f}s | {row['text']}")
+        return out, {"available": True, "host_api": mixer.host_api, "output_latency_ms": mixer.latency_ms,
+                     "clips_ready": count, "warm_seconds": round(warm_s, 2)}
+    finally:
+        mixer.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rate", type=int, default=TTS_RATE)
@@ -92,6 +128,8 @@ def main() -> int:
         t0 = time.perf_counter()
         engine.speak(SAMPLE_SENTENCES["obstacle_critical"], rate=TTS_URGENT_RATE)
         after_ms = (time.perf_counter() - t0) * 1000
+
+        clip_rows, audio_info = compare_clips(engine, rows)
     finally:
         engine.close()
 
@@ -107,6 +145,8 @@ def main() -> int:
         "critical_alert_seconds": next(r["seconds"] for r in rows if r["type"] == "obstacle_critical"),
         "interrupt_latency_ms": round(interrupt_ms),
         "urgent_alert_after_interrupt_ms": round(after_ms),
+        "low_latency_audio": audio_info,
+        "pre_rendered_clips": clip_rows,
     }
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)

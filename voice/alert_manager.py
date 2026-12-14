@@ -22,7 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence, Union
 
 from config import ALERT_COOLDOWN_SEC, ALERT_MAX_QUEUE, ALERT_TTL_SEC, TTS_URGENT_RATE
 from voice.tts_engine import SpeechEngine
@@ -49,6 +49,7 @@ class Alert:
     resumes_left: int = 0  # times it is re-queued after being interrupted
     interruptible_by: Priority = Priority.HIGH  # least urgent priority allowed to cut it off
     extra_keys: tuple[str, ...] = ()  # also marked as spoken (for combined announcements)
+    source_time: Optional[float] = None  # when the triggering data was captured (frame / sensor reading)
     cancelled: bool = field(default=False, repr=False)
     preempted: bool = field(default=False, repr=False)
 
@@ -105,6 +106,8 @@ class AlertManager:
         }
         # (alert, seconds from submission until speech started)
         self.latencies: list[tuple[Alert, float]] = []
+        # (alert, seconds from data capture (camera frame / sensor reading) until speech started)
+        self.end_to_end: list[tuple[Alert, float]] = []
 
     # ------------------------------------------------------------------ submit
     def submit(
@@ -116,6 +119,7 @@ class AlertManager:
         ttl: Optional[float] = _UNSET,
         cooldown: Optional[float] = None,
         extra_keys: tuple[str, ...] = (),
+        source_time: Optional[float] = None,
     ) -> Optional[Alert]:
         """Queue an announcement. Returns the queued ``Alert`` or None if suppressed."""
         text = " ".join(str(text).split())
@@ -157,6 +161,7 @@ class AlertManager:
                 resumes_left=3 if category == "text" else 0,
                 interruptible_by=Priority.CRITICAL if category == "text" else Priority.HIGH,
                 extra_keys=tuple(extra_keys),
+                source_time=source_time,
             )
             heapq.heappush(self._heap, (int(alert.priority), alert.seq, alert))
             self._pending[key] = alert
@@ -177,18 +182,27 @@ class AlertManager:
             self._cond.notify()
             return alert
 
-    def check_duplicate(self, key: str, category: str) -> bool:
-        """True (and counted as suppressed) if ``key`` is being spoken or was spoken within its cooldown.
+    def check_duplicate(self, keys: Union[str, Sequence[str]], category: str) -> bool:
+        """True (counted once as suppressed) if *every* key is being spoken or was spoken within its cooldown.
 
-        Used to filter the parts of a combined announcement before building its sentence.
+        Used to filter the parts of a combined announcement before building its sentence,
+        and for tracked objects (one key per ByteTrack ID).
         """
+        keys = [keys] if isinstance(keys, str) else list(keys)
+        if not keys:
+            return False
         with self._cond:
             cooldown = self.cooldowns.get(category, 0.0)
             current = self._current
-            last = self._last_spoken.get(key)
-            duplicate = (current is not None and key in (current.key, *current.extra_keys)) or (
-                cooldown > 0 and last is not None and self.clock() - last < cooldown
-            )
+            now = self.clock()
+
+            def recent(key: str) -> bool:
+                last = self._last_spoken.get(key)
+                return (current is not None and key in (current.key, *current.extra_keys)) or (
+                    cooldown > 0 and last is not None and now - last < cooldown
+                )
+
+            duplicate = all(recent(k) for k in keys)
             if duplicate:
                 self.stats["suppressed_duplicate"] += 1
             return duplicate
@@ -231,6 +245,8 @@ class AlertManager:
             self._current = alert
             started = self.clock()
             self.latencies.append((alert, started - alert.created))
+            if alert.source_time is not None:
+                self.end_to_end.append((alert, started - alert.source_time))
 
         self._emit("speaking", **alert.to_dict(), wait_sec=round(started - alert.created, 3))
         try:

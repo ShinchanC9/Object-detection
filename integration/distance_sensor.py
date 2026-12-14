@@ -1,10 +1,16 @@
-"""Distance sensor communication over serial (ESP32 / Arduino + ultrasonic or ToF sensor).
+"""Distance sensor communication over serial (Member 1: ESP32 + VL53L0X time-of-flight sensors).
 
-Accepted line formats from the microcontroller (one reading per line):
-    85            85.4          D:85          distance=85 cm
-    {"distance_cm": 85}         {"distance": 85}
+Accepted line formats (one reading per line, centimetres unless a unit is given):
+    {"front_distance": 65, "left_distance": 110, "right_distance": 90}   <- team spec format
+    {"front": 65, "left": 110}      F:65,L:110,R:90
+    85      85.4      D:85      distance=85 cm      850 mm      {"distance_cm": 85}   <- front only
+VL53L0X reports 8190/8191 mm (819 cm) when nothing is in range: treated as "clear".
+0 / negative values are sensor errors and ignored.
 Command lines (e.g. a push button on the spectacles):
-    OCR   READ   BTN:OCR        -> request text reading
+    OCR   READ   BTN:OCR   {"cmd": "read"}   -> request text reading
+
+Parsed readings are a dict such as ``{"front": 65.0, "left": None}``:
+a number = obstacle distance in cm, None = clear (out of range).
 """
 
 from __future__ import annotations
@@ -16,18 +22,49 @@ import threading
 import time
 from typing import Callable, Optional
 
-from config import DISTANCE_MAX_VALID_CM, SENSOR_STALE_SEC, SERIAL_BAUDRATE, SERIAL_PORT
+from config import SENSOR_OUT_OF_RANGE_CM, SENSOR_STALE_SEC, SERIAL_BAUDRATE, SERIAL_PORT
 
-DistanceCallback = Callable[[float], None]
+Readings = dict[str, Optional[float]]
+DistanceCallback = Callable[[Readings, float], None]  # (readings, monotonic timestamp)
 StatusCallback = Callable[[str], None]
 CommandCallback = Callable[[str], None]
 
+DIRECTIONS = ("front", "left", "right")
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
+_DIRECTION_RE = re.compile(r"\b([FLR])\s*[:=]\s*(-?\d+(?:\.\d+)?)", re.IGNORECASE)
 _COMMANDS = {"OCR": "ocr", "READ": "ocr", "BTN:OCR": "ocr", "BTN": "ocr"}
+_JSON_KEYS = {
+    "front": ("front_distance", "front", "distance_cm", "distance", "cm", "d"),
+    "left": ("left_distance", "left"),
+    "right": ("right_distance", "right"),
+}
+_LETTER = {"F": "front", "L": "left", "R": "right"}
+
+
+def _value(raw: object) -> tuple[bool, Optional[float]]:
+    """(valid, cm). Out of range -> (True, None) = clear; errors -> (False, None)."""
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False, None
+    if math.isnan(value) or value <= 0:
+        return False, None
+    if value >= SENSOR_OUT_OF_RANGE_CM:
+        return True, None
+    return True, value
+
+
+def _result(pairs: dict[str, object]) -> tuple[str, Optional[object]]:
+    readings: Readings = {}
+    for direction, raw in pairs.items():
+        ok, cm = _value(raw)
+        if ok:
+            readings[direction] = cm
+    return ("distance", readings) if readings else ("invalid", None)
 
 
 def parse_line(line: str) -> tuple[str, Optional[object]]:
-    """Return ("distance", cm) | ("command", name) | ("invalid", None)."""
+    """Return ("distance", {"front": cm|None, ...}) | ("command", name) | ("invalid", None)."""
     line = line.strip()
     if not line:
         return "invalid", None
@@ -38,17 +75,19 @@ def parse_line(line: str) -> tuple[str, Optional[object]]:
             data = json.loads(line)
         except json.JSONDecodeError:
             return "invalid", None
-        if isinstance(data, dict):
-            if str(data.get("cmd", "")).upper() in _COMMANDS:
-                return "command", _COMMANDS[str(data["cmd"]).upper()]
-            for key in ("distance_cm", "distance", "cm", "d"):
-                if key in data:
-                    try:
-                        value = float(data[key])
-                    except (TypeError, ValueError):
-                        return "invalid", None
-                    return _validated(value)
-        return "invalid", None
+        if not isinstance(data, dict):
+            return "invalid", None
+        if str(data.get("cmd", "")).upper() in _COMMANDS:
+            return "command", _COMMANDS[str(data["cmd"]).upper()]
+        pairs = {}
+        for direction, keys in _JSON_KEYS.items():
+            key = next((k for k in keys if k in data), None)
+            if key is not None:
+                pairs[direction] = data[key]
+        return _result(pairs)
+    directional = _DIRECTION_RE.findall(line)
+    if directional:
+        return _result({_LETTER[letter.upper()]: value for letter, value in directional})
     match = _NUMBER_RE.search(line)
     if match is None:
         return "invalid", None
@@ -57,13 +96,7 @@ def parse_line(line: str) -> tuple[str, Optional[object]]:
         value /= 10.0
     elif re.search(r"\d\s*m\b", line.lower()):
         value *= 100.0
-    return _validated(value)
-
-
-def _validated(value: float) -> tuple[str, Optional[object]]:
-    if math.isnan(value) or value <= 0 or value > DISTANCE_MAX_VALID_CM * 2:
-        return "invalid", None  # 0 / negative / absurd = sensor error or out of range
-    return "distance", value
+    return _result({"front": value})
 
 
 class _SensorBase:
@@ -78,7 +111,7 @@ class _SensorBase:
         self.on_status = on_status
         self.on_command = on_command
         self.stale_after = stale_after
-        self.latest_cm: Optional[float] = None
+        self.latest: Readings = {}
         self._last_time = 0.0
         self._connected: Optional[bool] = None  # None = unknown, so the first state is always reported
         self._running = False
@@ -89,8 +122,12 @@ class _SensorBase:
     def connected(self) -> bool:
         return bool(self._connected) and (time.monotonic() - self._last_time) < self.stale_after
 
-    def get_distance(self) -> Optional[float]:
-        return self.latest_cm if self.connected else None
+    def get_distance(self, direction: str = "front") -> Optional[float]:
+        """Latest distance in cm for ``direction`` (None = clear, unknown or sensor lost)."""
+        return self.latest.get(direction) if self.connected else None
+
+    def get_distances(self) -> Readings:
+        return dict(self.latest) if self.connected else {}
 
     def start(self):
         self._running = True
@@ -115,12 +152,13 @@ class _SensorBase:
     def _handle_line(self, line: str) -> None:
         kind, value = parse_line(line)
         if kind == "distance":
-            self.latest_cm = float(value)  # type: ignore[arg-type]
-            self._last_time = time.monotonic()
+            now = time.monotonic()
+            self.latest.update(value)  # type: ignore[arg-type]
+            self._last_time = now
             self.readings += 1
             self._set_connected(True)
             if self.on_distance is not None:
-                self.on_distance(self.latest_cm)
+                self.on_distance(dict(value), now)  # type: ignore[arg-type]
         elif kind == "command" and self.on_command is not None:
             self._last_time = time.monotonic()
             self.on_command(str(value))
@@ -163,7 +201,7 @@ class SerialDistanceSensor(_SensorBase):
 
 
 class SimulatedDistanceSensor(_SensorBase):
-    """Simulates walking toward and away from a wall (300 cm -> 30 cm -> 300 cm)."""
+    """Simulates walking toward a wall and back (front 200 -> 30 -> 200 cm) past a wall on the left."""
 
     def __init__(self, period_sec: float = 12.0, rate_hz: float = 10.0, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -174,8 +212,11 @@ class SimulatedDistanceSensor(_SensorBase):
         t0 = time.monotonic()
         while self._running:
             phase = ((time.monotonic() - t0) % self.period_sec) / self.period_sec
-            distance = 30.0 + 270.0 * abs(1.0 - 2.0 * phase)
-            self._handle_line(f"{distance:.1f}")
+            front = 30.0 + 170.0 * abs(1.0 - 2.0 * phase)
+            left = 40.0 if 0.2 < phase < 0.4 else 8190.0  # wall on the left for a while
+            self._handle_line(json.dumps(
+                {"front_distance": round(front, 1), "left_distance": left, "right_distance": 8190}
+            ))
             self._sleep(1.0 / self.rate_hz)
 
 

@@ -5,7 +5,10 @@ Connects:  Member 1 camera  ->  Member 2 object detection  ->|
            Member 3 OCR (on request: key 'r' or hardware button) |
 
 Threads: camera grabber, distance sensor reader, detection loop, OCR worker
-(on demand), alert/speech worker, plus the main thread (display + keyboard).
+(on demand), alert/speech worker, proximity beeper, plus the main thread (display + keyboard).
+
+Latency path for obstacles: sensor reading -> beep (~20 ms) -> pre-rendered spoken
+warning (starts in ~50 ms). Objects: every new camera frame is detected (no fixed interval).
 
 Examples (from the project root):
     # Everything simulated: no hardware needed
@@ -42,9 +45,13 @@ from integration.camera import CameraStream, create_camera  # noqa: E402
 from integration.detector import load_detector  # noqa: E402
 from integration.distance_sensor import create_sensor  # noqa: E402
 from integration.ocr_service import OCRService  # noqa: E402
-from voice.alert_manager import AlertManager  # noqa: E402
+from config import TTS_RATE, TTS_URGENT_RATE  # noqa: E402
+from voice.alert_manager import AlertManager, Priority  # noqa: E402
 from voice.announcer import Announcer  # noqa: E402
-from voice.tts_engine import SpeechEngine, create_engine  # noqa: E402
+from voice.audio_output import create_mixer  # noqa: E402
+from voice.earcons import ProximityBeeper  # noqa: E402
+from voice.phrase_cache import PhraseCache  # noqa: E402
+from voice.tts_engine import ClipSpeechEngine, Pyttsx3Engine, SpeechEngine, create_engine  # noqa: E402
 
 MAX_DETECTOR_FAILURES = 5
 
@@ -62,6 +69,8 @@ class SmartSpectaclesApp:
         languages: Optional[list[str]] = None,
         log_path: Optional[str] = None,
         ocr_reader: Any = None,
+        beeps: bool = True,
+        clips: bool = True,
     ) -> None:
         self.display = display
         self._stop = threading.Event()
@@ -72,9 +81,24 @@ class SmartSpectaclesApp:
         self.detection_runs = 0
         self.last_detections: list[dict[str, Any]] = []
         self._detection_failures = 0
+        self._detection_ms: list[float] = []
 
         # 1. Voice output first, so every later failure can be announced
+        self.mixer = None
+        self.phrase_cache: Optional[PhraseCache] = None
+        self.beeper: Optional[ProximityBeeper] = None
         self.engine = engine or create_engine(tts)
+        if engine is None and isinstance(self.engine, Pyttsx3Engine) and (clips or beeps):
+            self.mixer = create_mixer()  # None if sounddevice / audio device unavailable
+        if self.mixer is not None and clips:
+            live = self.engine
+            self.phrase_cache = PhraseCache(live.render_to_file, voice_id=live.voice_id,  # type: ignore[attr-defined]
+                                            samplerate=self.mixer.samplerate)
+            self.engine = ClipSpeechEngine(live, self.mixer, self.phrase_cache)  # type: ignore[arg-type]
+        if self.mixer is not None and beeps:
+            mixer = self.mixer
+            self.beeper = ProximityBeeper(lambda samples, pan, vol: mixer.play(samples, "beep", pan, vol),
+                                          samplerate=mixer.samplerate)
         self.alerts = AlertManager(self.engine, on_event=self._log)
         self.announcer = Announcer(self.alerts)
 
@@ -95,10 +119,22 @@ class SmartSpectaclesApp:
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> "SmartSpectaclesApp":
+        if self.phrase_cache is not None:
+            # Render (first run only, ~1 s) and load the fixed phrases in the background;
+            # until a clip is ready, its sentence is spoken live.
+            phrases = [(text, TTS_URGENT_RATE if prio == Priority.CRITICAL else TTS_RATE)
+                       for text, prio in self.announcer.phrase_vocabulary()]
+            self.phrase_cache.warm_in_background(
+                phrases, on_done=lambda n: self._log({"event": "phrase_cache_ready", "clips": n})
+            )
+        if self.beeper is not None:
+            self.beeper.start()
         self.alerts.start()
         self._log({"event": "startup", "detector": self.detector_name,
                    "sensor": type(self.sensor).__name__ if self.sensor else None,
                    "tts": self.engine.name})
+        if self.mixer is not None:
+            print(f"[APP] audio: {self.mixer.host_api}, {self.mixer.samplerate} Hz, {self.mixer.latency_ms} ms output latency")
         print(f"[APP] TTS={self.engine.name}  detector={self.detector_name}  "
               f"sensor={type(self.sensor).__name__ if self.sensor else 'none'}  camera={self.camera.source}")
         self.camera.start()
@@ -145,10 +181,14 @@ class SmartSpectaclesApp:
         if self.sensor is not None:
             self.sensor.stop()
         self.camera.stop()
+        if self.beeper is not None:
+            self.beeper.stop()
         self.alerts.clear()
         self.announcer.announce_status("system_stopping")
         self.alerts.stop(drain_timeout=3.0)
         self.engine.close()
+        if self.mixer is not None:
+            self.mixer.close()
         if self.display:
             cv2.destroyAllWindows()
         self._log({"event": "shutdown", **self.summary()})
@@ -160,8 +200,10 @@ class SmartSpectaclesApp:
     def _on_status(self, event: str) -> None:
         self.announcer.announce_status(event)
 
-    def _on_distance(self, distance_cm: float) -> None:
-        self.announcer.announce_distance(distance_cm)
+    def _on_distance(self, readings: dict, timestamp: float) -> None:
+        if self.beeper is not None:
+            self.beeper.update(readings, timestamp)  # instant cue first
+        self.announcer.announce_distance(readings, source_time=timestamp)
 
     def _on_command(self, command: str) -> None:
         if command == "ocr":
@@ -194,17 +236,18 @@ class SmartSpectaclesApp:
         last_id = -1
         while not self._stop.is_set():
             t0 = time.monotonic()
-            frame, frame_id = self.camera.get_latest()
+            frame, frame_id, frame_time = self.camera.get_latest_timed()
             if frame is not None and frame_id != last_id:
                 last_id = frame_id
                 try:
                     detections = self.detector.detect(frame)
+                    self._detection_ms.append((time.monotonic() - t0) * 1000.0)
                     self._detection_failures = 0
                     self.detection_runs += 1
                     self.last_detections = detections
                     h, w = frame.shape[:2]
-                    distance = self.sensor.get_distance() if self.sensor is not None else None
-                    self.announcer.announce_objects(detections, w, h, distance_cm=distance)
+                    distance = self.sensor.get_distance("front") if self.sensor is not None else None
+                    self.announcer.announce_objects(detections, w, h, distance_cm=distance, source_time=frame_time)
                 except Exception as exc:  # noqa: BLE001
                     self._detection_failures += 1
                     self.errors.append(f"detector: {exc!r}")
@@ -212,7 +255,8 @@ class SmartSpectaclesApp:
                         self.announcer.announce_status("detector_unavailable")
                         self._log({"event": "detector_disabled", "error": repr(exc)})
                         return
-            self._stop.wait(max(0.0, DETECTION_INTERVAL_SEC - (time.monotonic() - t0)))
+            # Interval 0 = event-driven: poll for the next frame every 5 ms
+            self._stop.wait(max(0.005, DETECTION_INTERVAL_SEC - (time.monotonic() - t0)))
 
     # ------------------------------------------------------------------ UI
     def _show_frame(self) -> None:
@@ -223,12 +267,17 @@ class SmartSpectaclesApp:
         else:
             canvas = frame.copy()
             for det in self.last_detections:
+                if det.get("bbox") is None:
+                    continue
                 x1, y1, x2, y2 = (int(v) for v in det["bbox"])
                 cv2.rectangle(canvas, (x1, y1), (x2, y2), (0, 220, 0), 2)
                 cv2.putText(canvas, f"{det['label']} {det['confidence']:.2f}", (x1, max(18, y1 - 6)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 0), 2)
-        distance = self.sensor.get_distance() if self.sensor is not None else None
-        status = f"dist: {distance:.0f} cm" if distance is not None else "dist: --"
+        readings = self.sensor.get_distances() if self.sensor is not None else {}
+        status = "  ".join(
+            f"{d[0].upper()}:{readings[d]:.0f}cm" if readings.get(d) is not None else f"{d[0].upper()}:--"
+            for d in ("left", "front", "right")
+        )
         if self.ocr is not None and self.ocr.busy:
             status += "  | reading text..."
         cv2.putText(canvas, status, (10, canvas.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
@@ -264,6 +313,14 @@ class SmartSpectaclesApp:
         by_priority: dict[str, list[float]] = {}
         for alert, wait in self.alerts.latencies:
             by_priority.setdefault(alert.priority.name, []).append(wait)
+        e2e: dict[str, list[float]] = {}
+        for alert, sec in self.alerts.end_to_end:
+            e2e.setdefault(alert.category, []).append(sec)
+        det_ms = sorted(self._detection_ms)
+
+        def pct(values: list[float], q: float) -> Optional[float]:
+            return round(sorted(values)[min(len(values) - 1, int(q * len(values)))], 3) if values else None
+
         return {
             "runtime_sec": round(time.monotonic() - self.started_at, 1),
             "tts": self.engine.name,
@@ -277,6 +334,12 @@ class SmartSpectaclesApp:
                 "mean": round(sum(waits) / len(waits), 3) if waits else None,
                 "by_priority_max": {k: round(max(v), 3) for k, v in by_priority.items()},
             },
+            # capture (camera frame / sensor reading) -> speech starts, seconds
+            "end_to_end_sec": {k: {"median": pct(v, 0.5), "p95": pct(v, 0.95), "n": len(v)} for k, v in e2e.items()},
+            "detection_ms": {"median": pct(det_ms, 0.5), "p95": pct(det_ms, 0.95)} if det_ms else None,
+            "beeps": self.beeper.beeps if self.beeper is not None else 0,
+            "clips": {"loaded": len(self.phrase_cache), "played": getattr(self.engine, "clip_hits", 0),
+                      "live_fallbacks": getattr(self.engine, "live_fallbacks", 0)} if self.phrase_cache else None,
             "errors": self.errors[-10:],
         }
 
@@ -292,6 +355,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--languages", nargs="+", default=None, help="OCR languages, e.g. en  or  kn en")
     p.add_argument("--no-ocr", action="store_true", help="disable text reading")
     p.add_argument("--no-display", action="store_true", help="run without the preview window")
+    p.add_argument("--no-beeps", action="store_true", help="disable proximity beeps")
+    p.add_argument("--no-clips", action="store_true", help="speak everything live (no pre-rendered phrases)")
     p.add_argument("--duration", type=float, default=None, help="stop after N seconds")
     p.add_argument("--log", default=None, help="append JSON-lines event log to this file")
     p.add_argument("--report", default=None, help="write the final JSON summary to this file")
@@ -309,6 +374,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         ocr_enabled=not args.no_ocr,
         languages=args.languages,
         log_path=args.log,
+        beeps=not args.no_beeps,
+        clips=not args.no_clips,
     )
     app.start()
     app.run(duration=args.duration)

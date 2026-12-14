@@ -19,7 +19,7 @@
     "passed": true
   },
   "urgent_during_ocr": {
-    "critical_wait_ms": 0,
+    "critical_wait_ms": 15,
     "ocr_interrupted": true,
     "ocr_resumed_after_warning": true,
     "passed": true
@@ -41,31 +41,49 @@
     "passed": true
   },
   "continuous": {
-    "runtime_sec": 60.7,
+    "runtime_sec": 62.6,
     "tts": "console",
     "detector": "simulated",
-    "detection_runs": 118,
-    "camera_frames": 593,
-    "sensor_readings": 457,
+    "detection_runs": 591,
+    "camera_frames": 592,
+    "sensor_readings": 452,
     "alerts": {
-      "submitted": 283,
+      "submitted": 591,
       "spoken": 29,
-      "suppressed_duplicate": 248,
-      "replaced": 25,
-      "expired": 2,
-      "interrupted": 6,
+      "suppressed_duplicate": 721,
+      "replaced": 71,
+      "expired": 4,
+      "interrupted": 13,
       "dropped_overflow": 0
     },
     "queue_wait_sec": {
-      "max": 8.594,
-      "mean": 0.584,
+      "max": 17.375,
+      "mean": 1.099,
       "by_priority_max": {
-        "LOW": 8.594,
-        "HIGH": 1.125,
-        "NORMAL": 1.234,
-        "CRITICAL": 0.016
+        "LOW": 17.375,
+        "HIGH": 3.672,
+        "NORMAL": 2.484,
+        "CRITICAL": 0.032
       }
     },
+    "end_to_end_sec": {
+      "object": {
+        "median": 0.281,
+        "p95": 3.672,
+        "n": 17
+      },
+      "obstacle": {
+        "median": 0.032,
+        "p95": 1.234,
+        "n": 16
+      }
+    },
+    "detection_ms": {
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "beeps": 0,
+    "clips": null,
     "errors": [],
     "ocr_requests": 3,
     "ocr_texts_read": 3,

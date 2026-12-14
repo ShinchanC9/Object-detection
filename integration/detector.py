@@ -1,14 +1,20 @@
 """Adapter for Member 2's object detection module.
 
-Every detector is wrapped so ``detect(frame)`` returns the agreed format:
+Every detector is wrapped so ``detect(frame)`` returns:
 
-    [{"label": "person", "confidence": 0.91, "bbox": [x1, y1, x2, y2]}, ...]
+    [{"label": "person", "confidence": 0.91, "bbox": [x1, y1, x2, y2] or None, "track_id": 1 or None}]
+
+The team spec format ``{"object": "person", "confidence": 0.91, "track_id": 1}`` is
+accepted as-is. ``bbox`` is optional: with it, announcements include the position
+("on your left"); without it, the object is announced as ahead. ``track_id``
+(ByteTrack) is used so the same tracked object is not announced again.
 
 Loading order for ``--detector auto``:
-1. Member 2's module, imported from ``SMARTSPECTACLES_DETECTOR`` or ``--detector
-   package.module:attr`` (attr = class to instantiate, or a function ``f(frame)``).
-2. Ultralytics YOLO (``pip install ultralytics``), with ``yolov8n.pt``.
-3. None: the app keeps running on the distance sensor and OCR, and says
+1. Member 2's module, imported from ``SMARTSPECTACLES_DETECTOR``, ``--detector
+   package.module:attr`` (attr = class to instantiate, or a function ``f(frame)``),
+   or the spec location ``detection/object_detection.py``.
+2. Ultralytics YOLOv8n + ByteTrack (``pip install ultralytics``), FP16 on GPU.
+3. None: the app keeps running on the distance sensors and OCR, and says
    that object detection is unavailable.
 """
 
@@ -21,37 +27,67 @@ from typing import Any, Callable, Iterable, Optional
 
 import numpy as np
 
+from config import YOLO_IMGSZ
+
 Detection = dict[str, Any]
 
 # Where Member 2's code is expected once merged; first match wins.
 DEFAULT_MEMBER2_CANDIDATES = (
+    "detection.object_detection:ObjectDetector",  # team spec folder structure
+    "detection.object_detection:detect_objects",
+    "detection.object_detection:detect",
     "detection.object_detector:ObjectDetector",
     "detection.detector:ObjectDetector",
-    "object_detection.detector:ObjectDetector",
 )
+
+_LABEL_KEYS = ("label", "object", "name", "class_name", "class")
+_CONF_KEYS = ("confidence", "conf", "score")
+_BOX_KEYS = ("bbox", "box", "xyxy")
+_TRACK_KEYS = ("track_id", "id", "track")
+
+
+def _first(raw: dict, keys: tuple[str, ...], default: Any = None) -> Any:
+    for key in keys:
+        if raw.get(key) is not None:
+            return raw[key]
+    return default
 
 
 def normalize_detection(raw: Any) -> Optional[Detection]:
-    """Accept the common shapes detectors return and convert to the agreed dict."""
+    """Accept the common shapes detectors return and convert to the internal dict."""
+    track_id = None
     if isinstance(raw, dict):
-        label = raw.get("label", raw.get("name", raw.get("class_name", raw.get("class"))))
-        conf = raw.get("confidence", raw.get("conf", raw.get("score", 1.0)))
-        bbox = raw.get("bbox", raw.get("box", raw.get("xyxy")))
+        label = _first(raw, _LABEL_KEYS)
+        conf = _first(raw, _CONF_KEYS, 1.0)
+        bbox = _first(raw, _BOX_KEYS)
         if bbox is None and {"x", "y", "w", "h"} <= raw.keys():
             bbox = [raw["x"], raw["y"], raw["x"] + raw["w"], raw["y"] + raw["h"]]
-    elif isinstance(raw, (list, tuple)) and len(raw) >= 3:
-        label, conf, bbox = raw[0], raw[1], raw[2]  # (label, confidence, bbox)
+        track_id = _first(raw, _TRACK_KEYS)
+    elif isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        label, conf = raw[0], raw[1]  # (label, confidence[, bbox[, track_id]])
+        bbox = raw[2] if len(raw) > 2 else None
+        track_id = raw[3] if len(raw) > 3 else None
     else:
         return None
-    if label is None or bbox is None:
+    if label is None:
         return None
+    box = None
+    if bbox is not None:
+        try:
+            values = [float(v) for v in list(np.asarray(bbox).reshape(-1))[:4]]
+        except (TypeError, ValueError):
+            values = []
+        box = values if len(values) == 4 else None
     try:
-        box = [float(v) for v in list(np.asarray(bbox).reshape(-1))[:4]]
+        confidence = float(conf)
     except (TypeError, ValueError):
         return None
-    if len(box) != 4:
-        return None
-    return {"label": str(label), "confidence": float(conf), "bbox": box}
+    if track_id is not None:
+        try:
+            track_id = int(track_id)
+        except (TypeError, ValueError):
+            track_id = None
+    return {"label": str(label), "confidence": confidence, "bbox": box, "track_id": track_id}
 
 
 def normalize_detections(raw: Iterable[Any]) -> list[Detection]:
@@ -83,25 +119,36 @@ def _import_spec(spec: str) -> DetectorAdapter:
 
 
 def _yolo_adapter(weights: str = "yolov8n.pt") -> DetectorAdapter:
+    """YOLOv8n with ByteTrack IDs; FP16 + small input size on CUDA for low latency."""
+    import torch
     from ultralytics import YOLO  # optional dependency
 
     model = YOLO(weights)
+    cuda = torch.cuda.is_available()
 
     def run(frame: np.ndarray) -> list[Detection]:
-        result = model(frame, verbose=False)[0]
+        result = model.track(
+            frame,
+            persist=True,  # keep ByteTrack state between frames
+            tracker="bytetrack.yaml",
+            imgsz=YOLO_IMGSZ,
+            half=cuda,
+            device=0 if cuda else "cpu",
+            verbose=False,
+        )[0]
         names = result.names
-        out = []
-        for box in result.boxes:
-            out.append(
-                {
-                    "label": names[int(box.cls[0])],
-                    "confidence": float(box.conf[0]),
-                    "bbox": box.xyxy[0].tolist(),
-                }
-            )
-        return out
+        ids = result.boxes.id.int().tolist() if result.boxes.id is not None else [None] * len(result.boxes)
+        return [
+            {
+                "label": names[int(box.cls[0])],
+                "confidence": float(box.conf[0]),
+                "bbox": box.xyxy[0].tolist(),
+                "track_id": tid,
+            }
+            for box, tid in zip(result.boxes, ids)
+        ]
 
-    return DetectorAdapter(f"ultralytics:{weights}", run)
+    return DetectorAdapter(f"ultralytics:{weights}+bytetrack ({'cuda fp16' if cuda else 'cpu'})", run)
 
 
 class SimulatedDetector:
@@ -125,7 +172,8 @@ class SimulatedDetector:
         if self._rng.random() < 0.15:
             self._scene = self._rng.randrange(len(self._SCENES))
         return [
-            {"label": l, "confidence": c, "bbox": list(b)} for l, c, b in self._SCENES[self._scene]
+            {"label": l, "confidence": c, "bbox": list(b), "track_id": 100 * self._scene + i}
+            for i, (l, c, b) in enumerate(self._SCENES[self._scene])
         ]
 
 
