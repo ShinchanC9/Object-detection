@@ -14,13 +14,17 @@ Examples (from the project root):
     # Everything simulated: no hardware needed
     python -m integration.main --camera sim --sensor sim --detector sim
 
-    # Real hardware: ESP32-CAM stream + sensor on COM3, auto-detect Member 2's detector
-    python -m integration.main --camera http://192.168.4.1:81/stream --sensor COM3
+    # Real hardware: find the ESP32-CAM (AP 192.168.4.1, spectacles.local, ...) + sensor on COM3
+    python -m integration.main --camera auto --sensor COM3
 
     # Laptop webcam, no sensor, headless, stop after 60 s and save a JSON report
     python -m integration.main --camera 0 --sensor none --no-display --duration 60 --report reports/run.json
 
-Keys (display window or console): r = read text, q = quit.
+Keys (display window, or console + Enter):
+    1 = camera only (pause detection)   2 = detection mode
+    space / 3 / r = read text           l = read a large board (2x2 tiles)
+    a = auto-read text every 4 s        v = voice on/off (obstacle warnings stay on)
+    q / Esc = quit
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
-from config import CAMERA_STREAM_URL, DETECTION_INTERVAL_SEC, SERIAL_PORT  # noqa: E402
+from config import DETECTION_INTERVAL_SEC, SERIAL_PORT  # noqa: E402
 from integration.camera import CameraStream, create_camera  # noqa: E402
 from integration.detector import load_detector  # noqa: E402
 from integration.distance_sensor import create_sensor  # noqa: E402
@@ -54,14 +58,17 @@ from voice.phrase_cache import PhraseCache  # noqa: E402
 from voice.tts_engine import ClipSpeechEngine, Pyttsx3Engine, SpeechEngine, create_engine  # noqa: E402
 
 MAX_DETECTOR_FAILURES = 5
+AUTO_OCR_INTERVAL_SEC = 4.0
+MODE_NAMES = {"camera": "CAMERA ONLY", "detect": "DETECTION"}
 
 
 class SmartSpectaclesApp:
     def __init__(
         self,
-        camera_source: str = CAMERA_STREAM_URL,
+        camera_source: str = "auto",
         sensor: str = SERIAL_PORT,
         detector: str = "auto",
+        detector_options: Optional[dict[str, Any]] = None,
         tts: str = "auto",
         engine: Optional[SpeechEngine] = None,
         display: bool = True,
@@ -82,6 +89,12 @@ class SmartSpectaclesApp:
         self.last_detections: list[dict[str, Any]] = []
         self._detection_failures = 0
         self._detection_ms: list[float] = []
+        self._detection_times: list[float] = []
+        self.mode = "detect"
+        self.voice_enabled = True
+        self.auto_ocr = False
+        self._last_auto_ocr = 0.0
+        self.last_ocr_text = ""
 
         # 1. Voice output first, so every later failure can be announced
         self.mixer = None
@@ -111,7 +124,7 @@ class SmartSpectaclesApp:
             on_command=self._on_command,
         )
         try:
-            self.detector, self.detector_name = load_detector(detector)
+            self.detector, self.detector_name = load_detector(detector, detector_options)
         except Exception as exc:  # noqa: BLE001 - a bad --detector spec must not stop the app
             self.detector, self.detector_name = None, f"failed: {exc}"
         self.ocr = OCRService(self._on_ocr_result, languages=languages, reader=ocr_reader) if ocr_enabled else None
@@ -158,6 +171,7 @@ class SmartSpectaclesApp:
             while not self._stop.is_set():
                 if deadline is not None and time.monotonic() >= deadline:
                     break
+                self._tick()
                 if self.display:
                     self._show_frame()
                 else:
@@ -190,7 +204,10 @@ class SmartSpectaclesApp:
         if self.mixer is not None:
             self.mixer.close()
         if self.display:
-            cv2.destroyAllWindows()
+            try:
+                cv2.destroyAllWindows()
+            except cv2.error:  # headless OpenCV build: no windows to close
+                pass
         self._log({"event": "shutdown", **self.summary()})
         if self._log_file is not None:
             self._log_file.close()
@@ -209,22 +226,81 @@ class SmartSpectaclesApp:
         if command == "ocr":
             self.request_ocr()
 
-    def request_ocr(self) -> bool:
-        """Read text in front of the user (key 'r' or hardware button)."""
+    def request_ocr(self, large_board: bool = False, quiet: bool = False) -> bool:
+        """Read text in front of the user (key 'r' / space, 'l' for a large board, or hardware button).
+
+        Uses a high-resolution still from the ESP32-CAM (/capture) when available, else
+        the sharpest recent stream frame. ``quiet`` (auto-OCR) skips the "Reading text" cue.
+        """
         if self.ocr is None or self.ocr.available is False:
-            self.announcer.announce_status("ocr_unavailable")
+            if not quiet:
+                self.announcer.announce_status("ocr_unavailable")
             return False
         if self.ocr.busy:
             return False
         frames = self.camera.get_burst()
         if not frames:
-            self.announcer.announce_status("camera_disconnected")
+            if not quiet:
+                self.announcer.announce_status("camera_disconnected")
             return False
-        self.announcer.announce_status("ocr_started")
-        return self.ocr.request(frames)
+        if not quiet:
+            self.announcer.announce_status("ocr_started")
+        return self.ocr.request(frames, still=self.camera.capture_still, large_board=large_board)
+
+    # ------------------------------------------------------------------ user commands
+    def set_mode(self, mode: str) -> None:
+        """'camera' pauses object detection (sensor warnings continue), 'detect' resumes it."""
+        if mode in MODE_NAMES and mode != self.mode:
+            self.mode = mode
+            if mode == "camera":
+                self.last_detections = []
+            self._log({"event": "mode", "mode": mode})
+            print(f"[APP] mode: {MODE_NAMES[mode]}")
+
+    def toggle_voice(self) -> bool:
+        """Voice off = only CRITICAL warnings (and requested text) are spoken; beeps stay on."""
+        self.voice_enabled = not self.voice_enabled
+        if self.voice_enabled:
+            self.alerts.min_priority = None
+        else:
+            self.alerts.min_priority = Priority.CRITICAL
+            self.alerts.clear(below=Priority.CRITICAL)
+        print(f"[APP] voice: {'on' if self.voice_enabled else 'off (critical only)'}")
+        return self.voice_enabled
+
+    def toggle_auto_ocr(self) -> bool:
+        self.auto_ocr = not self.auto_ocr
+        self._last_auto_ocr = time.monotonic()
+        print(f"[APP] auto text reading: {'on' if self.auto_ocr else 'off'}")
+        return self.auto_ocr
+
+    def handle_key(self, key: str) -> None:
+        """Shared by the preview window and the console."""
+        if key in ("q", "\x1b"):
+            self.stop()
+        elif key == "1":
+            self.set_mode("camera")
+        elif key == "2":
+            self.set_mode("detect")
+        elif key in (" ", "3", "r"):
+            self.request_ocr()
+        elif key == "l":
+            self.request_ocr(large_board=True)
+        elif key == "a":
+            self.toggle_auto_ocr()
+        elif key == "v":
+            self.toggle_voice()
+
+    def _tick(self) -> None:
+        """Periodic work on the main thread."""
+        if self.auto_ocr and time.monotonic() - self._last_auto_ocr >= AUTO_OCR_INTERVAL_SEC:
+            self._last_auto_ocr = time.monotonic()
+            self.request_ocr(quiet=True)
 
     def _on_ocr_result(self, result: dict[str, Any]) -> None:
         self._log({"event": "ocr_result", **result})
+        if result.get("text"):
+            self.last_ocr_text = str(result["text"])
         if result.get("error") and self.ocr is not None and self.ocr.available is False:
             self.errors.append(f"OCR: {result['error']}")
             self.announcer.announce_status("ocr_unavailable")
@@ -237,6 +313,9 @@ class SmartSpectaclesApp:
         while not self._stop.is_set():
             t0 = time.monotonic()
             frame, frame_id, frame_time = self.camera.get_latest_timed()
+            if self.mode != "detect":
+                self._stop.wait(0.05)
+                continue
             if frame is not None and frame_id != last_id:
                 last_id = frame_id
                 try:
@@ -244,6 +323,8 @@ class SmartSpectaclesApp:
                     self._detection_ms.append((time.monotonic() - t0) * 1000.0)
                     self._detection_failures = 0
                     self.detection_runs += 1
+                    self._detection_times.append(time.monotonic())
+                    del self._detection_times[:-30]
                     self.last_detections = detections
                     h, w = frame.shape[:2]
                     distance = self.sensor.get_distance("front") if self.sensor is not None else None
@@ -259,20 +340,44 @@ class SmartSpectaclesApp:
             self._stop.wait(max(0.005, DETECTION_INTERVAL_SEC - (time.monotonic() - t0)))
 
     # ------------------------------------------------------------------ UI
-    def _show_frame(self) -> None:
-        frame, _ = self.camera.get_latest()
+    @property
+    def detection_fps(self) -> float:
+        t = self._detection_times
+        return (len(t) - 1) / (t[-1] - t[0]) if len(t) >= 2 and t[-1] > t[0] else 0.0
+
+    def render_hud(self, frame: Optional[np.ndarray]) -> np.ndarray:
+        """Camera frame with boxes, track IDs, mode, FPS, distances and the last text read."""
         if frame is None:
             canvas = np.zeros((240, 480, 3), dtype=np.uint8)
             cv2.putText(canvas, "Waiting for camera...", (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 200, 255), 2)
         else:
             canvas = frame.copy()
+            if canvas.shape[1] < 480:  # QVGA from the ESP32: enlarge so the text stays readable
+                scale = 480 / canvas.shape[1]
+                canvas = cv2.resize(canvas, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+            else:
+                scale = 1.0
             for det in self.last_detections:
                 if det.get("bbox") is None:
                     continue
-                x1, y1, x2, y2 = (int(v) for v in det["bbox"])
-                cv2.rectangle(canvas, (x1, y1), (x2, y2), (0, 220, 0), 2)
-                cv2.putText(canvas, f"{det['label']} {det['confidence']:.2f}", (x1, max(18, y1 - 6)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 0), 2)
+                x1, y1, x2, y2 = (int(v * scale) for v in det["bbox"])
+                color = (0, 0, 255) if det.get("approaching") else (0, 220, 0)
+                label = det["label"]
+                if det.get("track_id") is not None:
+                    label += f" #{det['track_id']}"
+                label += f" {det['confidence']:.2f}"
+                cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
+                cv2.putText(canvas, label, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+        h, w = canvas.shape[:2]
+        top = f"{MODE_NAMES[self.mode]}"
+        if self.mode == "detect":
+            top += f"  {self.detection_fps:.1f} FPS"
+        top += f"  voice:{'on' if self.voice_enabled else 'off'}"
+        if self.auto_ocr:
+            top += "  auto-OCR"
+        cv2.rectangle(canvas, (0, 0), (w, 26), (0, 0, 0), -1)
+        cv2.putText(canvas, top, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+
         readings = self.sensor.get_distances() if self.sensor is not None else {}
         status = "  ".join(
             f"{d[0].upper()}:{readings[d]:.0f}cm" if readings.get(d) is not None else f"{d[0].upper()}:--"
@@ -280,23 +385,31 @@ class SmartSpectaclesApp:
         )
         if self.ocr is not None and self.ocr.busy:
             status += "  | reading text..."
-        cv2.putText(canvas, status, (10, canvas.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
-        cv2.imshow("Smart Spectacles (r = read text, q = quit)", canvas)
+        if self.last_ocr_text:
+            text = self.last_ocr_text if len(self.last_ocr_text) <= 48 else self.last_ocr_text[:45] + "..."
+            cv2.rectangle(canvas, (0, h - 56), (w, h - 30), (0, 0, 0), -1)
+            cv2.putText(canvas, f"Text: {text}", (8, h - 38), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+        cv2.putText(canvas, status, (10, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+        return canvas
+
+    def _show_frame(self) -> None:
+        frame, _ = self.camera.get_latest()
+        cv2.imshow("Smart Spectacles (1 cam, 2 detect, space read, l board, a auto, v voice, q quit)",
+                   self.render_hud(frame))
         key = cv2.waitKey(30) & 0xFF
-        if key in (ord("q"), 27):
+        if key == 27:
             self.stop()
-        elif key == ord("r"):
-            self.request_ocr()
+        elif key != 255:
+            self.handle_key(chr(key).lower())
 
     def _console_input(self) -> None:
-        print("[APP] Type 'r' + Enter to read text, 'q' + Enter to quit.")
+        print("[APP] Commands + Enter: 1 camera, 2 detect, r read text, l large board, "
+              "a auto-read, v voice, q quit.")
         for line in sys.stdin:
-            cmd = line.strip().lower()
-            if cmd == "q":
-                self.stop()
+            cmd = line.strip().lower() or " "
+            self.handle_key(cmd[0])
+            if self._stop.is_set():
                 return
-            if cmd == "r":
-                self.request_ocr()
 
     # ------------------------------------------------------------------ logging & stats
     def _log(self, record: dict[str, Any]) -> None:
@@ -326,6 +439,7 @@ class SmartSpectaclesApp:
             "tts": self.engine.name,
             "detector": self.detector_name,
             "detection_runs": self.detection_runs,
+            "detection_fps": round(self.detection_fps, 1),
             "camera_frames": self.camera.frames_read,
             "sensor_readings": getattr(self.sensor, "readings", 0),
             "alerts": dict(self.alerts.stats),
@@ -346,12 +460,18 @@ class SmartSpectaclesApp:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="AI Smart Spectacles: integrated voice assistant")
-    p.add_argument("--camera", default=CAMERA_STREAM_URL,
-                   help="ESP32-CAM URL, webcam index (0), video file, or 'sim'")
-    p.add_argument("--sensor", default=SERIAL_PORT, help="serial port (COM3, /dev/ttyUSB0), 'sim' or 'none'")
+    p.add_argument("--camera", default="auto",
+                   help="'auto' (find the ESP32-CAM, else webcam 0), ESP32-CAM URL, webcam index, video file, or 'sim'")
+    p.add_argument("--sensor", default=SERIAL_PORT,
+                   help="serial port (COM3, /dev/ttyUSB0), http:// URL of the ESP32 distance endpoint, 'sim' or 'none'")
     p.add_argument("--detector", default="auto",
                    help="'auto', 'yolo', 'sim', 'none', or Member 2's 'package.module:ClassName'")
+    p.add_argument("--conf", type=float, default=None, help="detector confidence threshold (Member 2's ObjectDetector)")
+    p.add_argument("--imgsz", type=int, default=None, help="detector input size, e.g. 320 or 416")
     p.add_argument("--tts", default="auto", choices=["auto", "pyttsx3", "console"])
+    p.add_argument("--no-voice", action="store_true", help="speak only critical warnings (beeps stay on)")
+    p.add_argument("--mode", default="detect", choices=list(MODE_NAMES), help="start mode")
+    p.add_argument("--auto-ocr", action="store_true", help="read text automatically every 4 s")
     p.add_argument("--languages", nargs="+", default=None, help="OCR languages, e.g. en  or  kn en")
     p.add_argument("--no-ocr", action="store_true", help="disable text reading")
     p.add_argument("--no-display", action="store_true", help="run without the preview window")
@@ -365,10 +485,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = build_arg_parser().parse_args(argv)
+    detector_options = {k: v for k, v in (("conf_threshold", args.conf), ("imgsz", args.imgsz)) if v is not None}
     app = SmartSpectaclesApp(
         camera_source=args.camera,
         sensor=args.sensor,
         detector=args.detector,
+        detector_options=detector_options or None,
         tts=args.tts,
         display=not args.no_display,
         ocr_enabled=not args.no_ocr,
@@ -377,6 +499,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         beeps=not args.no_beeps,
         clips=not args.no_clips,
     )
+    app.mode = args.mode
+    if args.auto_ocr:
+        app.toggle_auto_ocr()
+    if args.no_voice:
+        app.toggle_voice()
     app.start()
     app.run(duration=args.duration)
     summary = app.summary()

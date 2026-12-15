@@ -1,8 +1,13 @@
-"""Camera input for Member 1's ESP32-CAM stream (or a webcam / video file / synthetic frames).
+"""Camera input: Member 1's ESP32-CAM (via ``camera/stream.py``), a webcam, a video file or synthetic frames.
 
-``CameraStream`` reads frames on a background thread and keeps only the newest
-one, so slow consumers (object detection, OCR) never process a backlog of old
-frames. It reconnects automatically and reports connect/disconnect events.
+All sources share one interface: ``start/stop``, ``connected``, ``get_latest_timed()``,
+``get_burst()``, ``capture_still()`` and connect/disconnect callbacks. A background thread
+keeps only the newest frame, so slow consumers (object detection, OCR) never process a backlog.
+
+* ESP32 URLs use Member 1's ``ESP32CameraStream`` (direct MJPEG parsing, plus
+  ``/capture?res=vga`` high-resolution stills for OCR instead of the 320x240 stream).
+* ``auto`` probes the known ESP32 addresses and picks the one that answers.
+* Webcams, files and anything else go through ``cv2.VideoCapture``.
 """
 
 from __future__ import annotations
@@ -10,12 +15,14 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
+from urllib.parse import urlparse
+from urllib.request import urlopen
 from typing import Callable, Optional, Union
 
 import cv2
 import numpy as np
 
-from config import CAMERA_RECONNECT_DELAY_SEC, CAMERA_STALE_SEC
+from config import CAMERA_RECONNECT_DELAY_SEC, CAMERA_STALE_SEC, CAMERA_STREAM_URL
 
 StatusCallback = Callable[[str], None]  # receives "camera_connected" / "camera_disconnected"
 
@@ -120,6 +127,10 @@ class CameraStream:
                 return None, self._frame_id, self._frame_time
             return self._recent[-1], self._frame_id, self._frame_time
 
+    def capture_still(self, resolution: str = "vga") -> Optional[np.ndarray]:
+        """High-resolution still for OCR (only ESP32 cameras support it; None = use stream frames)."""
+        return None
+
     def get_burst(self) -> list[np.ndarray]:
         """Recent frames for Member 3's ``TextReader.select_suitable_frame``."""
         with self._lock:
@@ -152,7 +163,84 @@ class SyntheticCamera(CameraStream):
             self._sleep(period)
 
 
+class Esp32Camera(CameraStream):
+    """Member 1's ``camera.stream.ESP32CameraStream`` behind the common camera interface."""
+
+    def __init__(self, stream_url: str, **kwargs) -> None:
+        from camera.stream import ESP32CameraStream  # Member 1
+
+        super().__init__(source=stream_url, **kwargs)
+        self._esp = ESP32CameraStream(stream_url, reconnect_delay=1.0)
+
+    def _loop(self) -> None:
+        self._esp.start()
+        last_id = 0
+        try:
+            while self._running:
+                ok, frame, frame_id = self._esp.read_new(last_id, timeout=0.5)
+                now = time.monotonic()
+                if ok and frame is not None and frame_id != last_id:
+                    last_id = frame_id
+                    with self._lock:
+                        self._recent.append(frame)
+                        self._frame_time = now
+                        self._frame_id += 1
+                    self.frames_read += 1
+                    self._set_connected(True)
+                elif now - self._frame_time > self.stale_after:
+                    self._set_connected(False)
+        finally:
+            self._esp.stop()
+
+    def capture_still(self, resolution: str = "vga") -> Optional[np.ndarray]:
+        try:
+            return self._esp.capture_ocr_frame(resolution)
+        except Exception:  # noqa: BLE001 - fall back to stream frames
+            return None
+
+    @property
+    def stream_fps(self) -> float:
+        return float(self._esp.fps)
+
+
+ESP32_CANDIDATE_URLS = (
+    CAMERA_STREAM_URL,  # config / ESP32_STREAM_URL env var (default SoftAP 192.168.4.1)
+    "http://spectacles.local:81/stream",  # firmware mDNS name in station mode
+    "http://10.99.45.71:81/stream",  # Member 1's test network
+)
+
+
+def resolve_esp32_stream_url(candidates: tuple[str, ...] = ESP32_CANDIDATE_URLS, timeout_sec: float = 0.8) -> Optional[str]:
+    """Return the first ESP32 stream URL whose ``/status`` answers, or None."""
+    for url in dict.fromkeys(c for c in candidates if c):
+        parsed = urlparse(url)
+        try:
+            with urlopen(f"{parsed.scheme or 'http'}://{parsed.hostname}/status", timeout=timeout_sec) as resp:
+                if resp.status == 200:
+                    return url
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def is_esp32_url(source: Union[str, int]) -> bool:
+    return isinstance(source, str) and source.startswith("http") and ":81/stream" in source
+
+
 def create_camera(source: Union[str, int], on_status: Optional[StatusCallback] = None) -> CameraStream:
+    """``source``: ESP32 URL, ``auto`` (find the ESP32), webcam index, video file or ``sim``."""
     if str(source).lower() in ("synthetic", "sim", "simulate"):
         return SyntheticCamera(on_status=on_status)
+    if str(source).lower() == "auto":
+        found = resolve_esp32_stream_url()
+        if found is None:
+            print("[CAMERA] No ESP32-CAM found; trying the laptop webcam (0).")
+            return CameraStream(0, on_status=on_status)
+        print(f"[CAMERA] Found ESP32-CAM at {found}")
+        source = found
+    if is_esp32_url(source):
+        try:
+            return Esp32Camera(str(source), on_status=on_status)
+        except ImportError:
+            pass  # camera/stream.py missing: plain OpenCV reader still works
     return CameraStream(source, on_status=on_status)

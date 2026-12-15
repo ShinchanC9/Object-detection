@@ -1,7 +1,10 @@
-"""Simple, low-latency Integration App for AI Smart Spectacles (Member 4).
+"""Launcher for AI Smart Spectacles.
 
-One clean window combining Camera, YOLOv8+ByteTrack, Direction/Approaching alerts,
-ToF Distance Sensors, On-Demand/Auto OCR, and Priority Voice Assistance (pyttsx3).
+Live mode runs the integrated app (integration/main.py): Member 1 camera + ToF sensors,
+Member 2 YOLOv8+ByteTrack (direction/approaching), Member 3 OCR, and Member 4's voice
+system (priority alerts, interruption, proximity beeps, pre-rendered phrases).
+``--image``, ``--pdf`` and ``--test`` run the single-shot tools below; ``--simple`` runs the
+earlier single-loop viewer.
 
 Live keyboard controls:
   [1] Camera   [2] Detect   [Space] Read Text (OCR)   [l] Large-Board OCR
@@ -464,6 +467,28 @@ def resolve_esp32_stream_url(
     return candidates[0]
 
 
+def integrated_argv(args: argparse.Namespace) -> list[str]:
+    """Translate this launcher's flags into integration.main arguments."""
+    camera = "0" if args.webcam else args.source
+    sensor = args.tof_port or args.tof_url or "none"
+    argv = ["--camera", camera, "--sensor", sensor, "--detector", "auto",
+            "--conf", str(args.conf), "--imgsz", str(args.imgsz),
+            "--languages", *[x.strip() for x in args.lang.split(",") if x.strip()]]
+    if args.cam_only:
+        argv += ["--mode", "camera"]
+    if args.no_voice:
+        argv.append("--no-voice")
+    if args.duration is not None:
+        argv += ["--duration", str(args.duration)]
+    return argv
+
+
+def run_integrated(args: argparse.Namespace) -> int:
+    from integration.main import main as integrated_main
+
+    return integrated_main(integrated_argv(args))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="AI Smart Spectacles — Simple Integration App")
     parser.add_argument("--source", default="auto", help="ESP32 stream URL, 'auto', or webcam index")
@@ -479,10 +504,15 @@ def main() -> None:
     parser.add_argument("--lang", default="en", help="OCR languages (e.g. en or kn,en)")
     parser.add_argument("--conf", type=float, default=0.35, help="YOLO confidence threshold")
     parser.add_argument("--imgsz", type=int, default=320, help="YOLO input size (default 320)")
+    parser.add_argument("--simple", action="store_true", help="Use the earlier single-loop live viewer")
+    parser.add_argument("--duration", type=float, default=None, help="Live mode: stop after N seconds")
     args = parser.parse_args()
 
     if args.test:
         sys.exit(_run_all_tests())
+
+    if args.pdf is None and args.image is None and not args.simple:
+        sys.exit(run_integrated(args))
 
     tof_reader = (
         ToFSensorReader(serial_port=args.tof_port, http_url=args.tof_url)
