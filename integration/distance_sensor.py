@@ -200,6 +200,31 @@ class SerialDistanceSensor(_SensorBase):
                 self._sleep(2.0)
 
 
+class HttpDistanceSensor(_SensorBase):
+    """Polls an ESP32 Wi-Fi endpoint returning the same JSON, e.g. http://192.168.4.1/distance."""
+
+    def __init__(self, url: str, poll_hz: float = 20.0, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.url = url
+        self.poll_hz = poll_hz
+        self.last_error: Optional[str] = None
+
+    def _loop(self) -> None:
+        from urllib.request import urlopen
+
+        while self._running:
+            t0 = time.monotonic()
+            try:
+                with urlopen(self.url, timeout=0.5) as resp:
+                    self._handle_line(resp.read().decode("utf-8", errors="ignore"))
+            except Exception as exc:  # noqa: BLE001 - network hiccup: retry
+                self.last_error = str(exc)
+                if self._connected is None:
+                    self._set_connected(False)
+            self._check_stale()
+            self._sleep(max(0.0, 1.0 / self.poll_hz - (time.monotonic() - t0)))
+
+
 class SimulatedDistanceSensor(_SensorBase):
     """Simulates walking toward a wall and back (front 200 -> 30 -> 200 cm) past a wall on the left."""
 
@@ -221,10 +246,12 @@ class SimulatedDistanceSensor(_SensorBase):
 
 
 def create_sensor(spec: str, **callbacks) -> Optional[_SensorBase]:
-    """``spec``: a port such as COM3 or /dev/ttyUSB0, ``sim`` or ``none``."""
+    """``spec``: a port such as COM3 or /dev/ttyUSB0, an http:// URL, ``sim`` or ``none``."""
     spec = (spec or "none").strip()
     if spec.lower() in ("none", "off", ""):
         return None
     if spec.lower() in ("sim", "simulate", "simulated"):
         return SimulatedDistanceSensor(**callbacks)
+    if spec.lower().startswith("http"):
+        return HttpDistanceSensor(spec, **callbacks)
     return SerialDistanceSensor(port=spec, **callbacks)

@@ -75,6 +75,9 @@ def describe_distance(distance_cm: float) -> str:
     return f"{metres_text} metre" + ("" if metres == 1 else "s")
 
 
+_DIRECTION_PHRASES = {"left": "on your left", "right": "on your right", "ahead": "ahead", "center": "ahead"}
+
+
 def horizontal_position(bbox: Sequence[float], frame_width: int) -> str:
     """Return 'on your left', 'ahead' or 'on your right' from the bbox centre."""
     x_center = (float(bbox[0]) + float(bbox[2])) / 2.0
@@ -177,7 +180,9 @@ class Announcer:
         * Duplicate suppression: with ByteTrack ``track_id`` s, an object is announced once
           while it stays tracked, even if it moves across the view. Without IDs it
           works per (label, position).
-        * Detections without a bbox are announced as "ahead" (no position known).
+        * Detections without a bbox use the detector's ``direction`` if given, else "ahead".
+        * ``approaching`` (Member 2: the box grows across frames) is announced as
+          "Person approaching ahead"; HIGH priority when it is in front.
         * If the front distance sensor has a reading, objects ahead are announced with that distance.
         """
         has_distance = distance_cm is not None and 0 < distance_cm <= DISTANCE_MAX_VALID_CM
@@ -188,7 +193,10 @@ class Announcer:
                 continue
             label = str(det["label"]).strip().lower()
             bbox = det.get("bbox")
-            position = horizontal_position(bbox, frame_width) if bbox is not None else "ahead"
+            if bbox is not None:
+                position = horizontal_position(bbox, frame_width)
+            else:
+                position = _DIRECTION_PHRASES.get(str(det.get("direction", "ahead")).lower(), "ahead")
             groups[(label, position)].append(det)
 
         def area_ratio(det: dict[str, Any]) -> float:
@@ -209,17 +217,24 @@ class Announcer:
             count = len(dets)
             very_close = max(area_ratio(d) for d in dets) >= CLOSE_OBJECT_AREA_RATIO
             hazard = label in HAZARD_LABELS
+            approaching = any(d.get("approaching") for d in dets)
             group_key = f"object:{label}:{position}:{'close' if very_close else 'far'}"
-            track_keys = [f"object:track:{d['track_id']}" for d in dets if d.get("track_id") is not None]
+            # "approaching" is new information about an already-announced object: its own keys
+            suffix = ":approaching" if approaching else ""
+            group_key += suffix
+            track_keys = [f"object:track:{d['track_id']}{suffix}" for d in dets if d.get("track_id") is not None]
             # Tracked objects: skip only if every object in the group was already announced
             dedup_keys = track_keys if len(track_keys) == count else [group_key]
             noun = label if count == 1 else f"{number_to_words(count)} {pluralize(label, count)}"
-            text = f"{noun.capitalize()} {'very close ' if very_close else ''}{position}"
+            if approaching:
+                text = f"{noun.capitalize()} approaching {position}"
+            else:
+                text = f"{noun.capitalize()} {'very close ' if very_close else ''}{position}"
             if position == "ahead" and has_distance:
                 text += f", {describe_distance(distance_cm)}"  # type: ignore[arg-type]
             text += "."
 
-            urgent = hazard or (very_close and position == "ahead")
+            urgent = hazard or (very_close and position == "ahead") or (approaching and position == "ahead")
             if urgent or len(scene_parts) < self.max_scene_items:
                 if self.alerts.check_duplicate(dedup_keys, "object"):
                     continue

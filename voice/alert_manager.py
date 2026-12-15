@@ -85,6 +85,8 @@ class AlertManager:
         self.max_queue = max(1, int(max_queue))
         self.clock = clock
         self.on_event = on_event
+        # Voice "muted" mode: only alerts at least this important (plus requested text) are spoken
+        self.min_priority: Optional[Priority] = None
 
         self._heap: list[tuple[int, int, Alert]] = []
         self._pending: dict[str, Alert] = {}
@@ -132,6 +134,11 @@ class AlertManager:
         with self._cond:
             now = self.clock()
             self.stats["submitted"] += 1
+
+            if self.min_priority is not None and priority > self.min_priority and category != "text":
+                self.stats["muted"] = self.stats.get("muted", 0) + 1
+                self._emit("muted", text=text, key=key)
+                return None
 
             if cooldown > 0:
                 speaking_same = self._current is not None and self._current.key == key

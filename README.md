@@ -2,8 +2,8 @@
 
 | Member | Module | Folder |
 |---|---|---|
-| 1 | Camera streaming (ESP32-CAM) | consumed by `integration/camera.py` |
-| 2 | Object detection | plugged in via `integration/detector.py` |
+| 1 | ESP32-CAM GC2145 firmware, camera stream, ToF sensors | `firmware/esp32/`, `camera/`, `sensors/` |
+| 2 | Object detection (YOLOv8n + ByteTrack) | `detection/` |
 | 3 | OCR & text recognition | `ocr/` |
 | 4 | Text-to-speech, alerts & system integration | `voice/`, `integration/` ([jump](#member-4-text-to-speech--system-integration)) |
 
@@ -107,17 +107,20 @@ voice\
 ├── phrase_cache.py     # fixed warnings pre-rendered once to WAV, silence trimmed, played from memory
 └── earcons.py          # proximity beeps (parking-sensor style), panned left/right
 integration\
-├── main.py             # Task 5: central application (python -m integration.main)
-├── camera.py           # Member 1: threaded ESP32-CAM / webcam reader with auto-reconnect
-├── detector.py         # Member 2: adapter that loads their detector and normalizes its output
-├── distance_sensor.py  # PySerial reader (ESP32/Arduino), auto-reconnect, hardware "read" button
-└── ocr_service.py      # Member 3: background OCR on request
+├── main.py             # Task 5: central application (python app.py  or  python -m integration.main)
+├── camera.py           # wraps Member 1's camera/stream.py (ESP32-CAM auto-find, /capture stills) or a webcam
+├── detector.py         # loads Member 2's ObjectDetector.detect_detailed (bbox, direction, approaching)
+├── distance_sensor.py  # VL53L0X x3 over USB serial or Wi-Fi (http), auto-reconnect, hardware "read" button
+└── ocr_service.py      # Member 3: background OCR on a hi-res still; large-board (2x2 tiles) mode
+audio\speech.py         # VoiceAssistant API kept for app.py / tests, now backed by voice/ (interruptible)
+app.py                  # launcher: live mode -> integration.main; --image / --pdf / --test tools
 demos\
 ├── tts_test.py             # Task 1: pronunciation & latency test on the real voice
 └── evaluate_integration.py # Task 6: system test scenarios -> reports\integration_test_report.md
 tests\
 ├── test_voice_alerts.py    # priority, duplicates, preemption, formatting, directions, track IDs
 ├── test_integration.py     # parsers, adapters, full simulated system, disconnections
+├── test_full_project.py    # modes/keys, voice mute, OCR stills & large boards, detect_detailed, HTTP sensor, HUD
 └── test_audio_latency.py   # silence trimming, phrase cache, beeps, clip playback
 ```
 
@@ -125,18 +128,40 @@ tests\
 
 ```powershell
 pip install -r requirements.txt
+# GPU (CUDA) PyTorch for YOLO + EasyOCR, install before the line above:
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+# EasyOCR pulls in opencv-python-headless, which disables the preview window. Afterwards run:
+# pip uninstall -y opencv-python-headless; pip install --force-reinstall --no-deps opencv-python
+
+# Whole system: finds the ESP32-CAM (Wi-Fi "SmartSpectacles-CAM", spectacles.local, ...),
+# else the laptop webcam; Member 2's detector; Member 3's OCR; voice + beeps
+python app.py
+python app.py --tof-port COM5          # + VL53L0X sensors over USB serial
+python app.py --tof-url http://192.168.4.1/distance   # + sensors over Wi-Fi
+python app.py --webcam --cam-only --no-voice
+
+# Same app with every option
+python -m integration.main --camera auto --sensor COM3 --conf 0.35 --imgsz 320
 
 # No hardware at all: simulated camera, sensor and detector
 python -m integration.main --camera sim --sensor sim --detector sim
-
-# Real spectacles: ESP32-CAM stream + VL53L0X sensors (via ESP32) on COM3
-python -m integration.main --camera http://192.168.4.1:81/stream --sensor COM3
 
 # Laptop webcam, headless, 60 s, with event log and summary report
 python -m integration.main --camera 0 --sensor none --no-display --duration 60 --log reports/run.jsonl --report reports/run.json
 ```
 
-Keys: **r** = read text (OCR), **q** = quit. If the ESP32 sends a line `OCR` over serial (for example from a push button), it also triggers text reading.
+Keys (window, or type + Enter in the console with `--no-display`):
+
+| Key | Action |
+|---|---|
+| `1` / `2` | camera only (detection paused, sensor warnings continue) / detection |
+| `space`, `3`, `r` | read text (hi-res `/capture` still from the ESP32-CAM) |
+| `l` | read a large board (2x2 tiles) |
+| `a` | auto-read text every 4 s |
+| `v` | voice on/off: off keeps critical warnings, requested text and beeps |
+| `q` / `Esc` | quit |
+
+If the ESP32 sends a line `OCR` over serial (for example from a push button), it also triggers text reading.
 Options: `--no-beeps`, `--no-clips` (speak everything live), `--detector yolo` (YOLOv8n + ByteTrack fallback).
 
 ## Alert priorities (Task 3)

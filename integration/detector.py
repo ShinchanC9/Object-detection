@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib
 import os
 import random
+import sys
 from typing import Any, Callable, Iterable, Optional
 
 import numpy as np
@@ -87,7 +88,13 @@ def normalize_detection(raw: Any) -> Optional[Detection]:
             track_id = int(track_id)
         except (TypeError, ValueError):
             track_id = None
-    return {"label": str(label), "confidence": confidence, "bbox": box, "track_id": track_id}
+    out = {"label": str(label), "confidence": confidence, "bbox": box, "track_id": track_id}
+    if isinstance(raw, dict):
+        # Extra hints from Member 2's detect_detailed(): "left"/"ahead"/"right", near/mid/far, approaching
+        for key in ("direction", "proximity", "approaching"):
+            if raw.get(key) is not None:
+                out[key] = raw[key]
+    return out
 
 
 def normalize_detections(raw: Iterable[Any]) -> list[Detection]:
@@ -97,20 +104,59 @@ def normalize_detections(raw: Iterable[Any]) -> list[Detection]:
 class DetectorAdapter:
     """Wraps any callable returning detections and normalizes its output."""
 
-    def __init__(self, name: str, fn: Callable[[np.ndarray], Iterable[Any]]) -> None:
+    def __init__(self, name: str, fn: Callable[[np.ndarray], Any], detailed: bool = False) -> None:
         self.name = name
         self._fn = fn
+        self._detailed = detailed
+        self.last_info: dict[str, Any] = {}
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
-        return normalize_detections(self._fn(frame))
+        result = self._fn(frame)
+        if self._detailed:
+            # Member 2's detect_detailed(): {"detections": [...with bbox...], "latency_ms", "fps", "low_light", ...}
+            self.last_info = {k: v for k, v in result.items() if k not in ("objects", "detections", "new_announcements")}
+            result = result.get("detections", [])
+        return normalize_detections(result)
 
 
-def _import_spec(spec: str) -> DetectorAdapter:
+class _OnceFilter:
+    """Lets each log message through once (ultralytics repeats some warnings on every frame)."""
+
+    def __init__(self) -> None:
+        self._seen: set[str] = set()
+
+    def filter(self, record: Any) -> bool:
+        msg = record.getMessage()
+        if msg in self._seen:
+            return False
+        self._seen.add(msg)
+        return True
+
+
+def _quiet_repeated_ultralytics_warnings() -> None:
+    import logging
+
+    logger = logging.getLogger("ultralytics")
+    if not any(isinstance(f, _OnceFilter) for f in logger.filters):
+        logger.addFilter(_OnceFilter())
+
+
+def _import_spec(spec: str, options: Optional[dict[str, Any]] = None) -> DetectorAdapter:
     module_name, _, attr = spec.partition(":")
     module = importlib.import_module(module_name)
     target = getattr(module, attr or "ObjectDetector")
+    if "ultralytics" in sys.modules:
+        _quiet_repeated_ultralytics_warnings()
     if isinstance(target, type):
-        obj = target()
+        try:
+            obj = target(**(options or {}))  # e.g. conf_threshold / imgsz for Member 2's ObjectDetector
+        except TypeError:
+            obj = target()
+        if hasattr(obj, "load_model"):
+            obj.load_model()  # load weights now, not on the first frame
+        if hasattr(obj, "detect_detailed"):
+            # Prefer the detailed output: it carries bbox/direction (the spec's detect() has none)
+            return DetectorAdapter(f"{spec}.detect_detailed", obj.detect_detailed, detailed=True)
         for method in ("detect", "predict", "__call__"):
             if hasattr(obj, method):
                 return DetectorAdapter(spec, getattr(obj, method))
@@ -177,8 +223,11 @@ class SimulatedDetector:
         ]
 
 
-def load_detector(spec: str = "auto") -> tuple[Optional[Any], str]:
-    """Return (detector or None, human-readable description)."""
+def load_detector(spec: str = "auto", options: Optional[dict[str, Any]] = None) -> tuple[Optional[Any], str]:
+    """Return (detector or None, human-readable description).
+
+    ``options`` are passed to a detector class constructor (Member 2: conf_threshold, imgsz).
+    """
     spec = (spec or "auto").strip()
     if spec in ("none", "off"):
         return None, "disabled"
@@ -188,14 +237,14 @@ def load_detector(spec: str = "auto") -> tuple[Optional[Any], str]:
         det = _yolo_adapter()
         return det, det.name
     if spec != "auto":
-        det = _import_spec(spec)
+        det = _import_spec(spec, options)
         return det, det.name
 
     errors = []
     candidates = [os.environ["SMARTSPECTACLES_DETECTOR"]] if os.environ.get("SMARTSPECTACLES_DETECTOR") else []
     for candidate in candidates + list(DEFAULT_MEMBER2_CANDIDATES):
         try:
-            det = _import_spec(candidate)
+            det = _import_spec(candidate, options)
             return det, det.name
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{candidate}: {exc}")
