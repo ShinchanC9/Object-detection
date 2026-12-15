@@ -16,6 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from config import SAMPLE_IMAGES_DIR  # noqa: E402
 from ocr.preprocessing import (  # noqa: E402
     apply_thresholding,
+    deskew_image,
     enhance_contrast,
     preprocess_image,
     reduce_noise,
@@ -83,9 +84,15 @@ def test_preprocessing_pipeline_modes() -> None:
     assert apply_thresholding(img, method="otsu").ndim == 2
     assert sharpen_image(img).ndim == 2
 
-    for mode in ("raw", "grayscale", "clahe", "sharpen", "document", "adaptive_thresh", "otsu", "auto"):
+    for mode in ("raw", "grayscale", "clahe", "deskew", "sharpen", "document", "adaptive_thresh", "otsu", "auto"):
         out = preprocess_image(img, mode=mode)
         assert out is not None and out.size > 0
+
+    # Deskew should preserve shape on a rotated text image
+    rot_mat = cv2.getRotationMatrix2D((250, 150), 8.0, 1.0)
+    tilted = cv2.warpAffine(img, rot_mat, (500, 300), borderValue=(240, 240, 240))
+    upright = deskew_image(tilted)
+    assert upright.shape == tilted.shape
 
 
 def test_text_cleaning_and_reading_order() -> None:
@@ -130,3 +137,36 @@ def test_end_to_end_signboard_and_document(sample_dir: Path, ocr_reader: TextRea
     doc_res = ocr_reader.read_text(sample_dir / "printed_document.png")
     assert "smart spectacles" in doc_res["text"].lower()
     assert doc_res["confidence"] >= 0.6
+
+
+def test_multi_column_reading_order_and_large_board(sample_dir: Path, ocr_reader: TextReader) -> None:
+    # Two clear vertical columns separated by a wide gutter should read column 1 then column 2
+    col_regions = [
+        OCRRegion("Left Top", 0.95, [[20, 20], [180, 20], [180, 50], [20, 50]], 20, 20, 180, 50),
+        OCRRegion("Right Top", 0.94, [[360, 22], [520, 22], [520, 52], [360, 52]], 360, 22, 520, 52),
+        OCRRegion("Left Bottom", 0.93, [[20, 90], [190, 90], [190, 120], [20, 120]], 20, 90, 190, 120),
+        OCRRegion("Right Bottom", 0.91, [[360, 92], [530, 92], [530, 122], [360, 122]], 360, 92, 530, 122),
+    ]
+    lines = combine_text_regions(col_regions)
+    assert lines == ["Left Top", "Left Bottom", "Right Top", "Right Bottom"]
+
+    # Tiled large-board OCR should read the department signboard cleanly
+    board_res = ocr_reader.read_large_board(sample_dir / "department_signboard.png", grid=(1, 2))
+    assert "computer science" in board_res["text"].lower()
+    assert board_res["confidence"] >= 0.6
+
+
+def test_pdf_ocr(tmp_path: Path, ocr_reader: TextReader) -> None:
+    pymupdf = pytest.importorskip("pymupdf")
+    pdf_path = tmp_path / "sample_notice.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=300)
+    page.insert_text((50, 120), "AI SMART SPECTACLES", fontsize=28)
+    page.insert_text((50, 180), "ROOM CS-204 LAB", fontsize=24)
+    doc.save(str(pdf_path))
+    doc.close()
+
+    res = ocr_reader.read_pdf(pdf_path, dpi=150)
+    assert res["page_count"] == 1
+    assert "smart spectacles" in res["text"].lower()
+    assert res["confidence"] >= 0.5

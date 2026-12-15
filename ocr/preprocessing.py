@@ -187,6 +187,42 @@ def sharpen_image(image: np.ndarray, strength: float = 1.4) -> np.ndarray:
     return cv2.addWeighted(gray, 1.0 + strength, blurred, -strength, 0)
 
 
+def deskew_image(image: np.ndarray, max_angle: float = 20.0) -> np.ndarray:
+    """Estimate small skew angle via minAreaRect on text edges and rotate upright."""
+    if image is None or image.size == 0:
+        raise ValueError("Input image is empty.")
+    gray = to_grayscale(image)
+    edges = cv2.Canny(gray, 50, 150, apertureSize=3)
+    coords = np.column_stack(np.where(edges > 0))
+    if len(coords) < 80:
+        return image
+
+    # coords are (row, col) -> flip to (x, y)
+    pts = coords[:, ::-1].astype(np.float32)
+    angle = cv2.minAreaRect(pts)[-1]
+    if angle < -45.0:
+        angle = 90.0 + angle
+    elif angle > 45.0:
+        angle = angle - 90.0
+
+    # Ignore negligible tilt (< 1.5 deg) or extreme false angles (> max_angle)
+    if abs(angle) < 1.5 or abs(angle) > max_angle:
+        return image
+
+    h, w = image.shape[:2]
+    center = (w * 0.5, h * 0.5)
+    matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+    border_val = int(np.median(gray)) if image.ndim == 2 else tuple(int(v) for v in np.median(image, axis=(0, 1)))
+    return cv2.warpAffine(
+        image,
+        matrix,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=border_val,
+    )
+
+
 def preprocess_image(image: np.ndarray, mode: str = "auto") -> np.ndarray:
     """Prepare an input frame for EasyOCR according to the selected pipeline mode.
 
@@ -195,6 +231,7 @@ def preprocess_image(image: np.ndarray, mode: str = "auto") -> np.ndarray:
     - ``grayscale``: resize + grayscale.
     - ``clahe`` / ``auto``: resize + grayscale + light bilateral denoise + CLAHE contrast.
     - ``sharpen``: resize + grayscale + CLAHE + unsharp mask.
+    - ``deskew``: resize + auto-deskew + grayscale + bilateral denoise + CLAHE contrast.
     - ``adaptive_thresh``: resize + grayscale + denoise + adaptive Gaussian thresholding.
     - ``otsu``: resize + grayscale + Gaussian denoise + Otsu thresholding.
     - ``document``: resize + grayscale + CLAHE + sharpen + mild denoise.
@@ -210,6 +247,10 @@ def preprocess_image(image: np.ndarray, mode: str = "auto") -> np.ndarray:
         return to_grayscale(resized)
     if mode in ("auto", "clahe"):
         denoised = reduce_noise(resized, method="bilateral")
+        return enhance_contrast(denoised, clip_limit=2.0)
+    if mode == "deskew":
+        upright = deskew_image(resized)
+        denoised = reduce_noise(upright, method="bilateral")
         return enhance_contrast(denoised, clip_limit=2.0)
     if mode == "sharpen":
         contrasted = enhance_contrast(resized, clip_limit=2.0)

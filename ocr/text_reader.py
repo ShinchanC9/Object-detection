@@ -148,6 +148,38 @@ class TextReader:
         return process_ocr_results(raw_results, min_confidence=min_confidence)
 
     @staticmethod
+    def _dedupe_raw_detections(
+        detections: Sequence[tuple[Any, str, float]],
+        iou_threshold: float = 0.45,
+    ) -> list[tuple[Any, str, float]]:
+        """Deduplicate overlapping EasyOCR detections from tiled passes, keeping higher confidence."""
+        def _box(poly: Sequence[Sequence[float]]) -> tuple[float, float, float, float]:
+            xs = [float(p[0]) for p in poly]
+            ys = [float(p[1]) for p in poly]
+            return min(xs), min(ys), max(xs), max(ys)
+
+        def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+            ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+            ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+            iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+            inter = iw * ih
+            if inter <= 0.0:
+                return 0.0
+            area_a = max(1e-6, (a[2] - a[0]) * (a[3] - a[1]))
+            area_b = max(1e-6, (b[2] - b[0]) * (b[3] - b[1]))
+            return inter / (area_a + area_b - inter)
+
+        kept: list[tuple[Any, str, float]] = []
+        kept_boxes: list[tuple[float, float, float, float]] = []
+        for poly, text, conf in sorted(detections, key=lambda item: float(item[2]), reverse=True):
+            box = _box(poly)
+            if any(_iou(box, kb) >= iou_threshold for kb in kept_boxes):
+                continue
+            kept.append((poly, text, float(conf)))
+            kept_boxes.append(box)
+        return kept
+
+    @staticmethod
     def _score_candidate(result: dict[str, Any]) -> float:
         """Rank candidate preprocessing results by confidence and recognized text substance."""
         text = result.get("text", "")
@@ -210,6 +242,12 @@ class TextReader:
                     fb_res = self._run_ocr_on_array(fb_img, threshold)
                     candidates.append((fallback_mode, fb_res))
 
+                best_so_far = max(candidates, key=lambda item: self._score_candidate(item[1]))
+                if not best_so_far[1]["text"] or best_so_far[1]["raw_confidence"] < 0.50:
+                    deskew_img = preprocess_image(frame, mode="deskew")
+                    deskew_res = self._run_ocr_on_array(deskew_img, threshold)
+                    candidates.append(("deskew", deskew_res))
+
             chosen_mode, best_result = max(
                 candidates,
                 key=lambda item: self._score_candidate(item[1]),
@@ -227,6 +265,143 @@ class TextReader:
             "languages": list(self.languages),
             "device": self.device,
             "latency_ms": latency_ms,
+        }
+
+    def read_large_board(
+        self,
+        image_or_frames: Union[ImageInput, Sequence[np.ndarray]],
+        grid: tuple[int, int] = (2, 2),
+        overlap: float = 0.18,
+        preprocess_mode: str = "clahe",
+        min_confidence: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Run tiled OCR across wide/dense notice boards, then merge into reading order."""
+        t0 = time.perf_counter()
+        threshold = self.min_confidence if min_confidence is None else float(min_confidence)
+
+        if isinstance(image_or_frames, (list, tuple)):
+            frame, quality = self.select_suitable_frame(image_or_frames)
+        else:
+            frame = load_image(image_or_frames)
+            quality = score_frame_quality(frame)
+
+        h, w = frame.shape[:2]
+        rows, cols = max(1, grid[0]), max(1, grid[1])
+        reader = self.load_model()
+        all_raw: list[tuple[Any, str, float]] = []
+
+        tile_w = max(1, int(round(w / cols)))
+        tile_h = max(1, int(round(h / rows)))
+        pad_x = int(round(tile_w * overlap))
+        pad_y = int(round(tile_h * overlap))
+
+        for r in range(rows):
+            for c in range(cols):
+                x1 = max(0, c * tile_w - pad_x)
+                y1 = max(0, r * tile_h - pad_y)
+                x2 = min(w, (c + 1) * tile_w + pad_x)
+                y2 = min(h, (r + 1) * tile_h + pad_y)
+                crop = frame[y1:y2, x1:x2]
+                if crop.size == 0:
+                    continue
+
+                mode_to_use = "clahe" if preprocess_mode == "auto" else preprocess_mode
+                prepared = preprocess_image(crop, mode=mode_to_use)
+                scale_x = (x2 - x1) / float(prepared.shape[1])
+                scale_y = (y2 - y1) / float(prepared.shape[0])
+
+                for poly, text, conf in reader.readtext(prepared, detail=1, paragraph=False):
+                    if float(conf) < threshold:
+                        continue
+                    mapped_poly = [
+                        [pt[0] * scale_x + x1, pt[1] * scale_y + y1] for pt in poly
+                    ]
+                    all_raw.append((mapped_poly, text, float(conf)))
+
+        disp_frame = resize_for_ocr(frame)
+        rx = disp_frame.shape[1] / float(w)
+        ry = disp_frame.shape[0] / float(h)
+        if abs(rx - 1.0) > 1e-3 or abs(ry - 1.0) > 1e-3:
+            all_raw = [
+                ([[pt[0] * rx, pt[1] * ry] for pt in poly], text, conf)
+                for poly, text, conf in all_raw
+            ]
+
+        deduped = self._dedupe_raw_detections(all_raw)
+        processed = process_ocr_results(deduped, min_confidence=threshold)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        return {
+            "text": processed["text"],
+            "confidence": processed["confidence"],
+            "raw_confidence": processed["raw_confidence"],
+            "lines": processed["lines"],
+            "regions": processed["regions"],
+            "preprocess_mode": f"tiled_{grid[0]}x{grid[1]}_{preprocess_mode}",
+            "frame_quality": quality.__dict__,
+            "languages": list(self.languages),
+            "device": self.device,
+            "latency_ms": latency_ms,
+        }
+
+    def read_pdf(
+        self,
+        pdf_path: Union[str, Path],
+        dpi: int = 200,
+        max_pages: Optional[int] = None,
+        preprocess_mode: str = "document",
+    ) -> dict[str, Any]:
+        """Extract text from a PDF file by rendering pages to images and running EasyOCR."""
+        try:
+            import pymupdf as fitz  # PyMuPDF
+        except ImportError:
+            try:
+                import fitz  # fallback for older PyMuPDF
+            except ImportError as exc:
+                raise ImportError(
+                    "PDF OCR requires PyMuPDF. Install it with: pip install --no-deps pymupdf"
+                ) from exc
+
+        path = Path(pdf_path)
+        if not path.exists():
+            raise FileNotFoundError(f"PDF file not found: {path}")
+
+        t0 = time.perf_counter()
+        pages_out: list[dict[str, Any]] = []
+        zoom = dpi / 72.0
+        matrix = fitz.Matrix(zoom, zoom)
+
+        with fitz.open(str(path)) as doc:
+            total = len(doc)
+            limit = total if max_pages is None else min(total, max(1, max_pages))
+            for idx in range(limit):
+                pix = doc[idx].get_pixmap(matrix=matrix, alpha=False)
+                img_rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+                img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
+                res = self.read_text_detailed(img_bgr, preprocess_mode=preprocess_mode)
+                pages_out.append(
+                    {
+                        "page": idx + 1,
+                        "text": res["text"],
+                        "confidence": res["confidence"],
+                        "lines": res["lines"],
+                        "latency_ms": res["latency_ms"],
+                    }
+                )
+
+        combined_text = "\n\n".join(p["text"] for p in pages_out if p["text"])
+        non_empty = [p for p in pages_out if p["text"]]
+        avg_conf = (
+            round(sum(p["confidence"] for p in non_empty) / len(non_empty), 2)
+            if non_empty
+            else 0.0
+        )
+        return {
+            "text": combined_text,
+            "confidence": avg_conf,
+            "page_count": len(pages_out),
+            "pages": pages_out,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
     def read_text(

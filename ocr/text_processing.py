@@ -89,38 +89,100 @@ def _parse_region(bbox: Sequence[Sequence[float]], text: str, confidence: float)
     )
 
 
+def _split_into_columns(regions: Sequence[OCRRegion]) -> list[list[OCRRegion]]:
+    """Split regions into left-to-right columns when a clear vertical gutter exists.
+
+    A gutter exists when no region spans across an x-gap that is at least 1.5x the
+    median character/line height and both sides contain at least 2 multi-line regions.
+    """
+    if len(regions) < 4:
+        return [list(regions)]
+
+    min_x = min(r.x_min for r in regions)
+    max_x = max(r.x_max for r in regions)
+    total_w = max_x - min_x
+    if total_w <= 0:
+        return [list(regions)]
+
+    # Build horizontal coverage intervals across [min_x, max_x]
+    intervals = sorted((r.x_min, r.x_max) for r in regions)
+    merged: list[list[int]] = [[intervals[0][0], intervals[0][1]]]
+    for start, end in intervals[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+
+    if len(merged) < 2:
+        return [list(regions)]
+
+    median_h = sorted(r.height for r in regions)[len(regions) // 2]
+    min_gutter = max(int(median_h * 1.5), int(total_w * 0.06))
+
+    split_points: list[float] = []
+    for idx in range(len(merged) - 1):
+        gap = merged[idx + 1][0] - merged[idx][1]
+        if gap >= min_gutter:
+            split_points.append(0.5 * (merged[idx][1] + merged[idx + 1][0]))
+
+    if not split_points:
+        return [list(regions)]
+
+    columns: list[list[OCRRegion]] = [[] for _ in range(len(split_points) + 1)]
+    for r in regions:
+        cx = 0.5 * (r.x_min + r.x_max)
+        col_idx = 0
+        while col_idx < len(split_points) and cx > split_points[col_idx]:
+            col_idx += 1
+        columns[col_idx].append(r)
+
+    non_empty = [col for col in columns if col]
+    # Require >=2 vertical lines in at least two columns so single-line headers/gaps aren't split
+    multi_line_cols = sum(
+        1 for col in non_empty
+        if len(col) >= 2 and (max(r.y_center for r in col) - min(r.y_center for r in col)) > median_h
+    )
+    if multi_line_cols < 2:
+        return [list(regions)]
+    return non_empty
+
+
 def combine_text_regions(
     regions: Sequence[OCRRegion],
     y_tolerance_ratio: float = LINE_GROUP_Y_RATIO,
+    column_aware: bool = True,
 ) -> list[str]:
-    """Group OCR regions into reading-order lines (top-to-bottom, left-to-right)."""
+    """Group OCR regions into reading-order lines (column-aware, top-to-bottom, left-to-right)."""
     if not regions:
         return []
 
-    sorted_by_y = sorted(regions, key=lambda r: (r.y_center, r.x_min))
-    lines: list[list[OCRRegion]] = []
-
-    for region in sorted_by_y:
-        placed = False
-        for line in lines:
-            ref_y = sum(r.y_center for r in line) / len(line)
-            ref_h = sum(r.height for r in line) / len(line)
-            tolerance = max(ref_h, region.height) * y_tolerance_ratio
-            if abs(region.y_center - ref_y) <= tolerance:
-                line.append(region)
-                placed = True
-                break
-        if not placed:
-            lines.append([region])
-
-    # Sort lines vertically by top/center, and tokens within each line left-to-right
-    lines.sort(key=lambda line: sum(r.y_center for r in line) / len(line))
+    groups = _split_into_columns(regions) if column_aware else [list(regions)]
     combined_lines: list[str] = []
-    for line in lines:
-        line.sort(key=lambda r: r.x_min)
-        line_text = clean_extracted_text(" ".join(r.text for r in line))
-        if line_text:
-            combined_lines.append(line_text)
+
+    for group in groups:
+        sorted_by_y = sorted(group, key=lambda r: (r.y_center, r.x_min))
+        lines: list[list[OCRRegion]] = []
+
+        for region in sorted_by_y:
+            placed = False
+            for line in lines:
+                ref_y = sum(r.y_center for r in line) / len(line)
+                ref_h = sum(r.height for r in line) / len(line)
+                tolerance = max(ref_h, region.height) * y_tolerance_ratio
+                if abs(region.y_center - ref_y) <= tolerance:
+                    line.append(region)
+                    placed = True
+                    break
+            if not placed:
+                lines.append([region])
+
+        # Sort lines vertically by center, and tokens within each line left-to-right
+        lines.sort(key=lambda line: sum(r.y_center for r in line) / len(line))
+        for line in lines:
+            line.sort(key=lambda r: r.x_min)
+            line_text = clean_extracted_text(" ".join(r.text for r in line))
+            if line_text:
+                combined_lines.append(line_text)
 
     return combined_lines
 

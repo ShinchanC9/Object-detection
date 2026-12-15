@@ -5,9 +5,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Downloaded pretrained OCR model weights (auto-downloaded on first run)
+# Downloaded pretrained model weights (auto-downloaded on first run)
 models/*.pth
 models/*.zip
+*.pt
+detection/runs/
 
 # IDE & OS files
 .vscode/

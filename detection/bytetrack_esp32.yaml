@@ -1,0 +1,13 @@
+# ByteTrack configuration tuned for 5-15 FPS ESP32-CAM (GC2145) streams.
+# Compared to Ultralytics' 30 FPS default:
+# - Higher new_track_thresh reduces false IDs from JPEG compression noise
+# - Shorter track_buffer (15 frames = ~1.5-3s at 5-10 FPS) prevents stale IDs
+# - Lower match_thresh (0.72) keeps track IDs stable across larger frame-to-frame motion
+
+tracker_type: bytetrack
+track_high_thresh: 0.30
+track_low_thresh: 0.12
+new_track_thresh: 0.35
+track_buffer: 15
+match_thresh: 0.72
+fuse_score: True
