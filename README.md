@@ -1,150 +1,239 @@
-# Member 2 — Computer Vision & Object Detection
+# SmartSpectacles — AI Smart Spectacles
 
-A self-contained ESP32-CAM object detection module using OpenCV, pretrained YOLOv8n (COCO weights), and Ultralytics ByteTrack. It is designed to be copied into the project repository as a new `computer_vision/` folder; it does not replace or edit existing project files.
+| Member | Module | Folder |
+|---|---|---|
+| 1 | ESP32-CAM GC2145 firmware, camera stream, ToF sensors | `firmware/esp32/`, `camera/`, `sensors/` |
+| 2 | Object detection (YOLOv8n + ByteTrack) | `detection/` (used by the app), `computer_vision/` (standalone demo, [README](computer_vision/README.md)) |
+| 3 | OCR & text recognition | `ocr/` |
+| 4 | Text-to-speech, alerts & system integration | `voice/`, `integration/` ([jump](#member-4-text-to-speech--system-integration)) |
 
-## Features
+# Member 3: OCR & Text Recognition
 
-- Reads the ESP32-CAM HTTP/MJPEG stream using OpenCV.
-- Retries automatically when the camera stream drops or is unavailable.
-- Resizes wide frames before inference to reduce processing cost.
-- Runs pretrained `yolov8n.pt`; training is not required for common COCO classes.
-- Uses ByteTrack with persistent track IDs across consecutive frames.
-- Displays bounding boxes, class names, confidence scores, IDs, and FPS.
-- Prints each newly seen tracked object once per track ID.
-- Returns structured, JSON-serializable detections and optionally saves JSONL output.
-- Reports measured runtime FPS and average inference time at shutdown.
-- Automatically chooses CUDA GPU, Apple MPS, or CPU. CUDA half precision is enabled only when CUDA is selected.
+Optical Character Recognition (OCR) module for the **AI Smart Spectacles** project, designed to read signboards, classroom numbers, college notices, printed documents, book pages, and road/direction signs and deliver clean, voice-ready text to Member 4's text-to-speech and integration module.
 
-## 1. Install
-
-Use Python 3.10 or newer. From the repository root, run:
-
-```bash
-python -m venv .venv
-```
-
-Activate it:
-
-**Windows PowerShell**
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-**macOS / Linux**
-
-```bash
-source .venv/bin/activate
-```
-
-Install packages:
-
-```bash
-python -m pip install --upgrade pip
-python -m pip install -r computer_vision/requirements.txt
-```
-
-Ultralytics installs PyTorch as a dependency. For an NVIDIA RTX 4050, install the CUDA-enabled PyTorch build supported by the installed NVIDIA driver using the official selector at https://pytorch.org/get-started/locally/. Then verify it:
-
-```bash
-python -c "import torch; print('CUDA available:', torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU/MPS mode')"
-```
-
-If CUDA is available, the program selects GPU 0 automatically. On Apple Silicon it selects MPS when available; otherwise it uses CPU.
-
-## 2. Set the ESP32-CAM stream URL
-
-Connect the ESP32-CAM and computer to the same Wi-Fi network. Find the IP address printed by the ESP32-CAM firmware's serial monitor. The stream endpoint depends on the firmware; common examples are:
-
-- `http://CAMERA_IP:81/stream`
-- `http://CAMERA_IP/stream`
-
-Replace `CAMERA_IP` with the actual camera IP. Do not use either example unchanged.
-
-## 3. Run
-
-Run from the repository root:
-
-```bash
-python -m computer_vision.main --source "http://CAMERA_IP:81/stream"
-```
-
-The first run downloads `yolov8n.pt` automatically. Press **Q** or **Esc** in the video window to stop.
-
-Optional output files:
-
-```bash
-python -m computer_vision.main --source "http://CAMERA_IP:81/stream" --jsonl outputs/detections.jsonl --report outputs/performance.json
-```
-
-## 4. Useful options
+## Folder Structure
 
 ```text
---source          ESP32-CAM stream URL, or webcam index such as 0
---model           Model weights (default: yolov8n.pt)
---conf            Confidence threshold (default: 0.35)
---imgsz           YOLO inference size (default: 640)
---max-width       Maximum camera frame width (default: 640; use 0 to disable resizing)
---process-every   Detect every Nth frame (default: 1; keep 1 for best tracking continuity)
---device          auto, cpu, mps, or 0 for the first CUDA GPU (default: auto)
---jsonl           Optional per-frame detection output file
---report          Optional final performance report file
---headless        Run without a display window
+D:\SmartSpectacles\
+├── ocr\
+│   ├── __init__.py
+│   ├── preprocessing.py      # Task 1 (frame quality & selection) + Task 2 (preprocessing)
+│   ├── text_processing.py    # Task 4 (cleaning, reading-order grouping, voice formatting)
+│   └── text_reader.py        # Task 3 & 6 (EasyOCR engine, auto-fallback, Member 4 API)
+├── demos\
+│   ├── demo_signboard.py     # Deliverable 5: Signboard recognition demo
+│   ├── demo_document.py      # Deliverable 6: Printed document reading demo
+│   └── evaluate_ocr.py       # Task 5 & 6 evaluation + Deliverable 7 report generator
+├── tests\
+│   ├── generate_samples.py   # Sample generator for all 6 Task 5 scene categories + Indic text
+│   ├── test_ocr_module.py    # Pytest suite
+│   └── sample_images\
+├── reports\
+│   └── ocr_testing_report.md # Deliverable 7: OCR testing & accuracy report
+├── models\                   # Pretrained EasyOCR models stored on D: drive
+├── config.py                 # Common module configuration
+├── requirements.txt
+└── README.md
 ```
 
-For example, to force the RTX 4050:
+## Integration Interface (Deliverable 8)
 
-```bash
-python -m computer_vision.main --source "http://CAMERA_IP:81/stream" --device 0
+Member 4's integration module (`integration/main.py`) can call either the stateful `TextReader` class or the convenience `extract_text()` helper. Both return the exact JSON-serializable structure agreed in Section 6:
+
+```python
+from ocr.text_reader import TextReader, extract_text
+
+# Option A: Stateful reader (recommended for continuous camera loop)
+reader = TextReader(languages=["en"])
+result = reader.read_text(frame)
+# -> {"text": "Computer Science Department", "confidence": 0.94}
+
+# Option B: Detailed diagnostics (bounding boxes, lines, latency, frame quality)
+detailed = reader.read_text_detailed(frame)
+
+# Option C: One-line helper
+result = extract_text(frame)
 ```
 
-To test with a USB webcam instead of ESP32-CAM:
+### Selecting the Best Frame from Camera Burst (Task 1)
 
-```bash
-python -m computer_vision.main --source 0
+```python
+best_frame, quality = reader.select_suitable_frame(frames)
+result = reader.read_text(best_frame)
 ```
 
-## 5. Structured detection output
+Or directly from Member 1's ESP32-CAM HTTP stream:
 
-`ObjectDetector.process_frame(frame)` returns `(data, annotated_frame)`. The `data` object is JSON-serializable and has this shape:
-
-```json
-{
-  "timestamp": "2026-01-01T10:00:00+00:00",
-  "device": "0",
-  "inference_ms": 24.5,
-  "frame_width": 640,
-  "frame_height": 480,
-  "objects": [
-    {
-      "class_id": 0,
-      "class_name": "person",
-      "confidence": 0.91,
-      "bbox_xyxy": [100.0, 50.0, 250.0, 420.0],
-      "track_id": 1,
-      "is_new": true
-    }
-  ]
-}
+```python
+frame, quality = reader.capture_from_stream("http://192.168.4.1:81/stream")
+result = reader.read_text(frame)
 ```
 
-The numbers above are an example of the output format, not measured project results. A `track_id` can be `null` when the tracker has not assigned an ID yet. `is_new` is true only on the first observation of a tracked ID during the current run.
+## Running Tests & Demonstrations (on D: Drive)
 
-## 6. Performance testing
+```powershell
+# Run automated tests
+D:\SmartSpectacles\.venv\Scripts\python.exe -m pytest D:\SmartSpectacles\tests\test_ocr_module.py -v
 
-Test in at least two conditions (for example, good lighting and low lighting). Keep the camera, scene, and duration comparable. Record the generated performance report for each run and compare:
+# Run signboard recognition demo
+D:\SmartSpectacles\.venv\Scripts\python.exe D:\SmartSpectacles\demos\demo_signboard.py
 
-- `average_runtime_fps`: processed frames per second over the full run.
-- `average_inference_ms`: average model + tracker call time per processed frame.
-- `inference_only_fps_estimate`: 1000 divided by average inference milliseconds; this excludes camera and display overhead.
-- `processed_frames` and `skipped_frames`.
+# Run printed document reading demo
+D:\SmartSpectacles\.venv\Scripts\python.exe D:\SmartSpectacles\demos\demo_document.py
 
-Do not claim a measured FPS until you have run the program on the actual camera and target laptop. For accurate tracking, start with `--process-every 1`; skipping frames can reduce tracking continuity.
+# Run full Task 5 & Task 6 evaluation and regenerate reports\ocr_testing_report.md
+D:\SmartSpectacles\.venv\Scripts\python.exe D:\SmartSpectacles\demos\evaluate_ocr.py
+```
 
-## 7. Dataset and training
+## Language Support (Task 6)
 
-The default `yolov8n.pt` checkpoint is pretrained on COCO classes. No initial training is required. Fine-tuning on a custom dataset is optional and should only be added if the project needs objects outside the pretrained classes.
+- **Default**: English (`["en"]`)
+- **Kannada + English**: `TextReader(languages=["kn", "en"])`
+- **Hindi + English**: `TextReader(languages=["hi", "en"])`
+- All EasyOCR weights are stored locally in `D:\SmartSpectacles\models\`.
 
-## 8. Integration note
+---
 
-This folder is isolated from other team members' modules. Copy `computer_vision/` into the repository root and commit it on your own feature branch. Run the commands from the repository root so `python -m computer_vision.main` can import the package.
+# Member 4: Text-to-Speech & System Integration
+
+Voice assistance plus the central program that connects the camera, object detection, OCR and distance sensor.
+
+```text
+voice\
+├── tts_engine.py       # Task 1: pyttsx3 engine on its own thread (rate, volume, voice, interrupt) + console fallback
+├── alert_manager.py    # Task 3: priority queue, duplicate suppression, stale-message expiry, preemption
+├── announcer.py        # Task 2: spoken sentences for objects, obstacles, OCR text, status, warnings
+├── audio_output.py     # low-latency mixer (sounddevice, WASAPI): speech clips + beeps play together
+├── phrase_cache.py     # fixed warnings pre-rendered once to WAV, silence trimmed, played from memory
+└── earcons.py          # proximity beeps (parking-sensor style), panned left/right
+integration\
+├── main.py             # Task 5: central application (python app.py  or  python -m integration.main)
+├── camera.py           # wraps Member 1's camera/stream.py (ESP32-CAM auto-find, /capture stills) or a webcam
+├── detector.py         # loads Member 2's ObjectDetector.detect_detailed (bbox, direction, approaching)
+├── distance_sensor.py  # VL53L0X x3 over USB serial or Wi-Fi (http), auto-reconnect, hardware "read" button
+└── ocr_service.py      # Member 3: background OCR on a hi-res still; large-board (2x2 tiles) mode
+audio\speech.py         # VoiceAssistant API kept for app.py / tests, now backed by voice/ (interruptible)
+app.py                  # launcher: live mode -> integration.main; --image / --pdf / --test tools
+demos\
+├── tts_test.py             # Task 1: pronunciation & latency test on the real voice
+└── evaluate_integration.py # Task 6: system test scenarios -> reports\integration_test_report.md
+tests\
+├── test_voice_alerts.py    # priority, duplicates, preemption, formatting, directions, track IDs
+├── test_integration.py     # parsers, adapters, full simulated system, disconnections
+├── test_full_project.py    # modes/keys, voice mute, OCR stills & large boards, detect_detailed, HTTP sensor, HUD
+└── test_audio_latency.py   # silence trimming, phrase cache, beeps, clip playback
+```
+
+## Running
+
+```powershell
+pip install -r requirements.txt
+# GPU (CUDA) PyTorch for YOLO + EasyOCR, install before the line above:
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+# EasyOCR pulls in opencv-python-headless, which disables the preview window. Afterwards run:
+# pip uninstall -y opencv-python-headless; pip install --force-reinstall --no-deps opencv-python
+
+# Whole system: finds the ESP32-CAM (Wi-Fi "SmartSpectacles-CAM", spectacles.local, ...),
+# else the laptop webcam; Member 2's detector; Member 3's OCR; voice + beeps
+python app.py
+python app.py --tof-port COM5          # + VL53L0X sensors over USB serial
+python app.py --tof-url http://192.168.4.1/distance   # + sensors over Wi-Fi
+python app.py --webcam --cam-only --no-voice
+
+# Same app with every option
+python -m integration.main --camera auto --sensor COM3 --conf 0.35 --imgsz 320
+
+# No hardware at all: simulated camera, sensor and detector
+python -m integration.main --camera sim --sensor sim --detector sim
+
+# Laptop webcam, headless, 60 s, with event log and summary report
+python -m integration.main --camera 0 --sensor none --no-display --duration 60 --log reports/run.jsonl --report reports/run.json
+```
+
+Keys (window, or type + Enter in the console with `--no-display`):
+
+| Key | Action |
+|---|---|
+| `1` / `2` | camera only (detection paused, sensor warnings continue) / detection |
+| `space`, `3`, `r` | read text (hi-res `/capture` still from the ESP32-CAM) |
+| `l` | read a large board (2x2 tiles) |
+| `a` | auto-read text every 4 s |
+| `v` | voice on/off: off keeps critical warnings, requested text and beeps |
+| `q` / `Esc` | quit |
+
+If the ESP32 sends a line `OCR` over serial (for example from a push button), it also triggers text reading.
+Options: `--no-beeps`, `--no-clips` (speak everything live), `--detector yolo` (YOLOv8n + ByteTrack fallback).
+
+## Alert priorities (Task 3)
+
+| Priority | Examples | Behaviour |
+|---|---|---|
+| CRITICAL | "Stop. Obstacle, 40 centimetres." (front < 60 cm) | Interrupts anything, spoken faster (250 wpm) |
+| HIGH | "Obstacle ahead, 1.2 metres." (front < 120 cm), "Obstacle on your left, 30 centimetres." (side < 50 cm), "Car on your right.", "Camera disconnected." | Interrupts objects/status, waits for OCR text |
+| NORMAL | "Person ahead, 2 metres. Two chairs on your left.", OCR text | Objects dropped if > 4 s old; OCR text never dropped and resumes after interruptions |
+| LOW | "Camera connected.", "Reading text. Hold still." | Spoken when nothing more important is waiting |
+
+- **Duplicate prevention:** with ByteTrack IDs, a tracked object is announced once while it stays tracked, even if it moves across the view. Without IDs, the same object/position is repeated only after 8 s. Each obstacle direction and level is repeated after 3 s (danger persists). Status messages are repeated after 15 s.
+- **No pile-up:** objects in one frame become a single sentence (3 closest). A newer frame's sentence replaces an unspoken older one, and the queue is bounded.
+- All thresholds are in `config.py` (Member 4 section) and can be overridden with environment variables (`SMARTSPECTACLES_TTS_RATE`, `SMARTSPECTACLES_SERIAL_PORT`, ...).
+
+## Interfaces expected from other members (team spec formats)
+
+- **Member 1, camera:** an MJPEG/HTTP stream URL that `cv2.VideoCapture` can open (default `http://192.168.4.1:81/stream`).
+- **Member 1, VL53L0X sensors:** one JSON line per reading at 115200 baud, in cm:
+  `{"front_distance": 65, "left_distance": 110, "right_distance": 90}`. Also accepted: `F:65,L:110,R:90`, or a single number (front).
+  8190/8191 (out of range) = clear; `0`/negative = sensor error (ignored).
+- **Member 2, object detection:** `detect(frame)` in `detection/object_detection.py` (class `ObjectDetector`, or a function `detect_objects` / `detect`) is auto-detected; or pass `--detector package.module:Name`.
+  The spec format `[{"object": "person", "confidence": 0.91, "track_id": 1}]` works. **Please also include `"bbox": [x1, y1, x2, y2]`.** Without it, objects can only be announced as "ahead", not "on your left/right".
+- **Member 3, OCR:** `TextReader.read_text(frame, preprocess_mode=...)`. The app uses one `clahe` pass and falls back to `auto` only if no text is found.
+
+## Latency (Task 6)
+
+Where the time goes, and what the app does about it:
+
+| Path | Measure | Result on this laptop |
+|---|---|---|
+| Obstacle → **beep** | beep fires on the sensor reading itself; WASAPI output | ~20 ms + 22 ms audio latency |
+| Obstacle → **spoken warning starts** | pre-rendered clip, priority queue, preemption | 93 ms median (real audio run) |
+| Critical warning length | clip with SAPI padding removed, 250 wpm | 3.16 s → **1.69 s** |
+| Object → announcement | detection on every new frame (was every 0.5 s), YOLO `imgsz=416`, FP16 on CUDA | 0.28 s median (simulated detector) |
+| OCR | one CLAHE pass instead of up to 3; EasyOCR uses CUDA if available | ~3× faster when the first pass succeeds |
+
+### Before vs after (latency optimization)
+
+Measured on the same laptop (Windows 11, Realtek headphones, Microsoft David voice). The real-audio rows come from `demos/tts_test.py` and a 20 s run of `integration.main` on simulated hardware.
+
+| Metric | Before | After | Change |
+|---|---:|---:|---|
+| Obstacle → first audio cue | ~1 s (speech only) | **~40 ms** (beep) | new: parking-sensor beeps |
+| Sensor reading → spoken warning starts | ~1 s (SAPI start padding) | **93 ms** median | pre-rendered clips |
+| "Stop. Obstacle, 40 centimetres." duration | 3.16 s (live SAPI) | **1.69 s** (clip) | −47% |
+| "Obstacle ahead, 1.2 metres." duration | 2.76 s | **2.02 s** | −27% |
+| "Camera connected." duration | 1.52 s | **0.81 s** | −47% |
+| "Distance sensor not responding. Walk carefully." | 3.47 s | **2.34 s** | −33% |
+| Audio output latency | 93 ms (MME) | **22 ms** (WASAPI) | −76% |
+| Object detection frequency | every 0.5 s (0–500 ms waiting) | **every new frame** | up to −500 ms |
+| Detection runs in a 60 s test | 118 | **591** | 5× |
+| OCR passes per request | up to 3 (`auto`) | **1** (`clahe`), `auto` only as fallback | up to 3× faster |
+| Obstacle directions handled | front only | **front, left, right** | VL53L0X × 3 |
+| Repeat announcements of a moving, tracked person | repeated per position | **once** (ByteTrack ID) | fewer interruptions |
+
+Re-measure with `python demos/tts_test.py` (real voice) and `python demos/evaluate_integration.py` (pipeline).
+The pre-rendered phrases (34) are generated on first start in about 0.5 s and stored in `.cache/phrases/`.
+
+### Recommendations for Member 1 (firmware), the biggest remaining delays
+
+- **GC2145 has no hardware JPEG encoder**: frames are compressed in software. Stream **QVGA (320×240)** for detection, and add a `/capture` endpoint with a larger still for OCR.
+- `WiFi.setSleep(false)`: Wi-Fi power-save adds 100+ ms spikes. Join the laptop's hotspot on a fixed channel.
+- Camera config: `fb_count = 2`, `grab_mode = CAMERA_GRAB_LATEST` (always send the newest frame).
+- VL53L0X: continuous mode with a **20 ms timing budget** and a median of 3 samples at most (longer filters add lag). Send one JSON line per reading over USB serial (or UDP if wireless), not HTTP polling.
+
+## Testing (Task 6)
+
+```powershell
+python -m pytest tests/test_voice_alerts.py tests/test_integration.py tests/test_audio_latency.py -v   # 53 tests, no hardware needed
+python demos/tts_test.py --volume 0.5                                     # real voice latency -> reports/tts_latency.json
+python demos/evaluate_integration.py --duration 300                       # -> reports/integration_test_report.md
+```
+
+Note: pyttsx3 2.99 on Windows only speaks the first utterance when `runAndWait()` is reused, and `started-word` callbacks don't fire. `tts_engine.py` therefore drives the engine with `startLoop(False)` + `iterate()`, which also makes interrupting speech fast (≈40 ms).

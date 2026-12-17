@@ -39,11 +39,15 @@ DEFAULT_MEMBER2_CANDIDATES = (
     "detection.object_detection:detect",
     "detection.object_detector:ObjectDetector",
     "detection.detector:ObjectDetector",
+    "computer_vision.detector:ObjectDetector",  # Member 2's standalone demo (process_frame)
 )
+
+# Same option under the names different detector classes use
+_OPTION_ALIASES = {"conf_threshold": "confidence", "imgsz": "image_size"}
 
 _LABEL_KEYS = ("label", "object", "name", "class_name", "class")
 _CONF_KEYS = ("confidence", "conf", "score")
-_BOX_KEYS = ("bbox", "box", "xyxy")
+_BOX_KEYS = ("bbox", "bbox_xyxy", "box", "xyxy")
 _TRACK_KEYS = ("track_id", "id", "track")
 
 
@@ -104,18 +108,23 @@ def normalize_detections(raw: Iterable[Any]) -> list[Detection]:
 class DetectorAdapter:
     """Wraps any callable returning detections and normalizes its output."""
 
-    def __init__(self, name: str, fn: Callable[[np.ndarray], Any], detailed: bool = False) -> None:
+    def __init__(self, name: str, fn: Callable[[np.ndarray], Any], detailed: bool = False,
+                 list_key: str = "detections") -> None:
         self.name = name
         self._fn = fn
         self._detailed = detailed
+        self._list_key = list_key
         self.last_info: dict[str, Any] = {}
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
         result = self._fn(frame)
         if self._detailed:
-            # Member 2's detect_detailed(): {"detections": [...with bbox...], "latency_ms", "fps", "low_light", ...}
+            # detection/ detect_detailed(): {"detections": [...], "latency_ms", "fps", "low_light", ...}
+            # computer_vision/ process_frame(): ({"objects": [...], "inference_ms", ...}, annotated_frame)
+            if isinstance(result, tuple):
+                result = result[0]
             self.last_info = {k: v for k, v in result.items() if k not in ("objects", "detections", "new_announcements")}
-            result = result.get("detections", [])
+            result = result.get(self._list_key, [])
         return normalize_detections(result)
 
 
@@ -148,15 +157,22 @@ def _import_spec(spec: str, options: Optional[dict[str, Any]] = None) -> Detecto
     if "ultralytics" in sys.modules:
         _quiet_repeated_ultralytics_warnings()
     if isinstance(target, type):
-        try:
-            obj = target(**(options or {}))  # e.g. conf_threshold / imgsz for Member 2's ObjectDetector
-        except TypeError:
+        obj = None
+        for opts in (options or {}, {_OPTION_ALIASES.get(k, k): v for k, v in (options or {}).items()}):
+            try:
+                obj = target(**opts)  # conf_threshold/imgsz (detection/) or confidence/image_size (computer_vision/)
+                break
+            except TypeError:
+                continue
+        if obj is None:
             obj = target()
         if hasattr(obj, "load_model"):
             obj.load_model()  # load weights now, not on the first frame
         if hasattr(obj, "detect_detailed"):
             # Prefer the detailed output: it carries bbox/direction (the spec's detect() has none)
             return DetectorAdapter(f"{spec}.detect_detailed", obj.detect_detailed, detailed=True)
+        if hasattr(obj, "process_frame"):
+            return DetectorAdapter(f"{spec}.process_frame", obj.process_frame, detailed=True, list_key="objects")
         for method in ("detect", "predict", "__call__"):
             if hasattr(obj, method):
                 return DetectorAdapter(spec, getattr(obj, method))
