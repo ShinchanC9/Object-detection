@@ -1,0 +1,157 @@
+{
+  "model": "hazards_yolov8n.pt",
+  "accuracy_val": {
+    "416": {
+      "imgsz": 416,
+      "precision": 0.7651,
+      "recall": 0.6177,
+      "mAP50": 0.6741,
+      "mAP50-95": 0.4363,
+      "per_class": {
+        "stairs": {
+          "precision": 0.7339,
+          "recall": 0.7556,
+          "mAP50": 0.8005,
+          "mAP50-95": 0.5499,
+          "val_images": 500,
+          "val_boxes": 690
+        },
+        "pothole": {
+          "precision": 0.7566,
+          "recall": 0.6304,
+          "mAP50": 0.7037,
+          "mAP50-95": 0.3924,
+          "val_images": 450,
+          "val_boxes": 652
+        },
+        "door": {
+          "precision": 0.7169,
+          "recall": 0.425,
+          "mAP50": 0.5286,
+          "mAP50-95": 0.3362,
+          "val_images": 500,
+          "val_boxes": 709
+        },
+        "pole": {
+          "precision": 0.8529,
+          "recall": 0.66,
+          "mAP50": 0.6634,
+          "mAP50-95": 0.4668,
+          "val_images": 47,
+          "val_boxes": 50
+        }
+      }
+    },
+    "320": {
+      "imgsz": 320,
+      "precision": 0.803,
+      "recall": 0.5744,
+      "mAP50": 0.6669,
+      "mAP50-95": 0.4347,
+      "per_class": {
+        "stairs": {
+          "precision": 0.7984,
+          "recall": 0.7289,
+          "mAP50": 0.8143,
+          "mAP50-95": 0.5779,
+          "val_images": 500,
+          "val_boxes": 690
+        },
+        "pothole": {
+          "precision": 0.7938,
+          "recall": 0.5521,
+          "mAP50": 0.6699,
+          "mAP50-95": 0.3683,
+          "val_images": 450,
+          "val_boxes": 652
+        },
+        "door": {
+          "precision": 0.7479,
+          "recall": 0.3765,
+          "mAP50": 0.5203,
+          "mAP50-95": 0.328,
+          "val_images": 500,
+          "val_boxes": 709
+        },
+        "pole": {
+          "precision": 0.8721,
+          "recall": 0.64,
+          "mAP50": 0.663,
+          "mAP50-95": 0.4644,
+          "val_images": 47,
+          "val_boxes": 50
+        }
+      }
+    }
+  },
+  "latency": {
+    "320": {
+      "imgsz": 320,
+      "frames": 200,
+      "warmup_frames": 20,
+      "input": "320x240 BGR (val images resized)",
+      "precision": "FP16",
+      "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "mean_ms": 9.5,
+      "median_ms": 8.4,
+      "p95_ms": 15.78,
+      "fps_mean": 105.2
+    },
+    "416": {
+      "imgsz": 416,
+      "frames": 200,
+      "warmup_frames": 20,
+      "input": "320x240 BGR (val images resized)",
+      "precision": "FP16",
+      "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "mean_ms": 9.08,
+      "median_ms": 8.35,
+      "p95_ms": 13.97,
+      "fps_mean": 110.1
+    }
+  },
+  "dataset_balance": {
+    "train": {
+      "images": 7033,
+      "classes": {
+        "stairs": {
+          "images": 2363,
+          "boxes": 3163
+        },
+        "pothole": {
+          "images": 2196,
+          "boxes": 3189
+        },
+        "door": {
+          "images": 2400,
+          "boxes": 3373
+        },
+        "pole": {
+          "images": 193,
+          "boxes": 193
+        }
+      }
+    },
+    "val": {
+      "images": 1488,
+      "classes": {
+        "stairs": {
+          "images": 500,
+          "boxes": 690
+        },
+        "pothole": {
+          "images": 450,
+          "boxes": 652
+        },
+        "door": {
+          "images": 500,
+          "boxes": 709
+        },
+        "pole": {
+          "images": 47,
+          "boxes": 50
+        }
+      }
+    }
+  }
+}

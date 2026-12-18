@@ -10,7 +10,9 @@
  *    - http://<IP>:81/stream              -> MJPEG video stream (for OpenCV / YOLO)
  *    - http://<IP>/capture                -> Single JPEG snapshot (supports ?res=vga|svga)
  *    - http://<IP>/control?var=..&val=..  -> Live tuning (framesize, quality, hmirror, vflip, etc.)
- *    - http://<IP>/status                 -> JSON telemetry (sensor, IP, FPS, resolution, PSRAM)
+ *    - http://<IP>/status                 -> JSON telemetry (sensor, IP, FPS, resolution, PSRAM, ToF/touch health)
+ *    - http://<IP>/distance               -> Latest ToF distances (cm) + one-shot "cmd":"ocr" after a touch
+ * 4. Distance sensors + touch trigger: see section 4 below and spectacles_sensors.h.
  */
 
 #include <WiFi.h>
@@ -63,6 +65,20 @@ static uint8_t current_jpg_quality = 70;
 
 // XCLK frequency in Hz (20 MHz gives best FPS; drop to 16000000 or 12000000 if image tears)
 static int current_xclk_mhz = 20;
+
+// ==================== 4. DISTANCE SENSORS + TOUCH TRIGGER ====================
+// 2x VL53L0X on their own I2C bus (SDA 14, SCL 15, sensor B XSHUT 13) and a touch pad on GPIO 2.
+// Set to 0 to build without that feature (camera and streaming are unaffected either way).
+#define ENABLE_TOF 1
+#define ENABLE_TOUCH_OCR 1
+// Mounting layout (define exactly one):
+//   ANGLED_FRONT: A = front-left, B = front-right (each ~15 deg outward);
+//                 left = A, right = B, front = min(A, B)
+//   FRONT_SIDE  : A = front, B = left; no right reading
+#define TOF_LAYOUT_ANGLED_FRONT
+// #define TOF_LAYOUT_FRONT_SIDE
+
+#include "spectacles_sensors.h"
 
 // ==================== INTERNAL STATE ====================
 static httpd_handle_t stream_httpd = NULL;
@@ -237,14 +253,16 @@ static esp_err_t index_handler(httpd_req_t* req) {
 
 static esp_err_t status_handler(httpd_req_t* req) {
   sensor_t* s = esp_camera_sensor_get();
-  char json[512];
+  char json[704];
+  char sensors_json[192];
+  sensors_status_json(sensors_json, sizeof(sensors_json));
   IPAddress ip = ap_mode_active ? WiFi.softAPIP() : WiFi.localIP();
   snprintf(
     json, sizeof(json),
     "{\"sensor\":\"GC2145\",\"pid\":\"0x%04X\",\"mode\":\"%s\",\"ip\":\"%s\","
     "\"stream_url\":\"http://%s:81/stream\",\"rssi\":%d,\"psram\":%s,"
     "\"framesize\":\"%s\",\"framesize_id\":%d,\"jpg_quality\":%u,"
-    "\"xclk_mhz\":%d,\"fps\":%.2f,\"encode_ms\":%lu,\"frame_bytes\":%u}",
+    "\"xclk_mhz\":%d,\"fps\":%.2f,\"encode_ms\":%lu,\"frame_bytes\":%u,%s}",
     s ? s->id.PID : 0,
     ap_mode_active ? "AP" : "STA",
     ip.toString().c_str(),
@@ -257,10 +275,21 @@ static esp_err_t status_handler(httpd_req_t* req) {
     current_xclk_mhz,
     measured_stream_fps,
     (unsigned long)last_frame_encode_ms,
-    (unsigned)last_frame_bytes
+    (unsigned)last_frame_bytes,
+    sensors_json
   );
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
+}
+
+// Same JSON as the Serial distance lines (+ "age_ms"); "cmd":"ocr" appears once after each touch.
+static esp_err_t distance_handler(httpd_req_t* req) {
+  char json[160];
+  sensors_format_json(json, sizeof(json), true);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
 }
 
@@ -461,12 +490,14 @@ static void start_camera_servers() {
   httpd_uri_t status_uri  = { .uri = "/status",  .method = HTTP_GET, .handler = status_handler,  .user_ctx = NULL };
   httpd_uri_t capture_uri = { .uri = "/capture", .method = HTTP_GET, .handler = capture_handler, .user_ctx = NULL };
   httpd_uri_t control_uri = { .uri = "/control", .method = HTTP_GET, .handler = control_handler, .user_ctx = NULL };
+  httpd_uri_t distance_uri = { .uri = "/distance", .method = HTTP_GET, .handler = distance_handler, .user_ctx = NULL };
 
   if (httpd_start(&camera_httpd, &config) == ESP_OK) {
     httpd_register_uri_handler(camera_httpd, &index_uri);
     httpd_register_uri_handler(camera_httpd, &status_uri);
     httpd_register_uri_handler(camera_httpd, &capture_uri);
     httpd_register_uri_handler(camera_httpd, &control_uri);
+    httpd_register_uri_handler(camera_httpd, &distance_uri);
   }
 
   httpd_config_t stream_cfg = HTTPD_DEFAULT_CONFIG();
@@ -535,6 +566,10 @@ void setup() {
   Serial.printf("[READY] Live Preview: http://%s/\n", ip.toString().c_str());
   Serial.printf("[READY] Stream URL  : http://%s:81/stream\n", ip.toString().c_str());
   Serial.printf("[READY] Status JSON : http://%s/status\n", ip.toString().c_str());
+
+  // Last: after esp_camera_init() (the camera already owns its SCCB port) and after the boot logs,
+  // so the JSON distance lines start on a quiet line. Non-blocking; sensor faults never stop the camera.
+  sensors_begin();
 }
 
 void loop() {

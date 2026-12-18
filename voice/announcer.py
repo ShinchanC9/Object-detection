@@ -23,8 +23,13 @@ from config import (
 )
 from voice.alert_manager import Alert, AlertManager, Priority
 
+MAX_ESTIMATED_DISTANCE_M = 6.0  # AI depth beyond this is too uncertain (and not urgent) to speak
+VERY_CLOSE_ESTIMATED_M = 1.0
+
 _NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
 _IRREGULAR_PLURALS = {"person": "people", "bus": "buses", "knife": "knives", "mouse": "mice"}
+# Already plural / no plural form: "Two stairs", not "Two stairses"
+_UNCOUNTABLE = {"stairs", "scissors", "glasses", "sheep", "skis"}
 
 # Status events -> (spoken text, priority)
 STATUS_MESSAGES: dict[str, tuple[str, Priority]] = {
@@ -51,7 +56,9 @@ def pluralize(label: str, count: int) -> str:
         return label
     words = label.split()
     last = words[-1]
-    if last in _IRREGULAR_PLURALS:
+    if last in _UNCOUNTABLE:
+        pass
+    elif last in _IRREGULAR_PLURALS:
         last = _IRREGULAR_PLURALS[last]
     elif last.endswith(("s", "x", "ch", "sh")):
         last += "es"
@@ -73,6 +80,15 @@ def describe_distance(distance_cm: float) -> str:
     else:
         metres_text = f"{metres:.1f}"
     return f"{metres_text} metre" + ("" if metres == 1 else "s")
+
+
+def describe_estimated_distance(distance_m: float) -> str:
+    """Camera (AI depth) estimates are approximate: say "about", round to half metres beyond 1 m."""
+    if distance_m < 1.0:
+        return "less than 1 metre"
+    half_metres = round(distance_m * 2.0) / 2.0
+    text = str(int(half_metres)) if half_metres == int(half_metres) else f"{half_metres:.1f}"
+    return f"about {text} metre" + ("" if half_metres == 1 else "s")
 
 
 _DIRECTION_PHRASES = {"left": "on your left", "right": "on your right", "ahead": "ahead", "center": "ahead"}
@@ -184,6 +200,8 @@ class Announcer:
         * ``approaching`` (Member 2: the box grows across frames) is announced as
           "Person approaching ahead"; HIGH priority when it is in front.
         * If the front distance sensor has a reading, objects ahead are announced with that distance.
+          Otherwise an AI depth estimate (``distance_m`` on the detection) is used: "about 2 metres".
+        * ``hazard: True`` (the hazard model: stairs, potholes, ...) makes an object urgent like vehicles.
         """
         has_distance = distance_cm is not None and 0 < distance_cm <= DISTANCE_MAX_VALID_CM
         frame_area = max(1.0, float(frame_width) * float(frame_height))
@@ -209,14 +227,29 @@ class Announcer:
         scene_parts: list[str] = []
         scene_keys: list[str] = []
         # Most important first: hazards, then the closest (largest) objects
+        def is_hazard(label: str, dets: list[dict[str, Any]]) -> bool:
+            return label in HAZARD_LABELS or any(d.get("hazard") for d in dets)
+
+        def estimated_m(dets: list[dict[str, Any]]) -> Optional[float]:
+            values = [float(d["distance_m"]) for d in dets
+                      if d.get("distance_m") is not None and 0 < float(d["distance_m"]) <= MAX_ESTIMATED_DISTANCE_M]
+            return min(values) if values else None
+
         ordered = sorted(
             groups.items(),
-            key=lambda kv: (kv[0][0] not in HAZARD_LABELS, -max(area_ratio(d) for d in kv[1])),
+            key=lambda kv: (
+                not is_hazard(kv[0][0], kv[1]),
+                estimated_m(kv[1]) if estimated_m(kv[1]) is not None else 99.0,
+                -max(area_ratio(d) for d in kv[1]),
+            ),
         )
         for (label, position), dets in ordered:
             count = len(dets)
-            very_close = max(area_ratio(d) for d in dets) >= CLOSE_OBJECT_AREA_RATIO
-            hazard = label in HAZARD_LABELS
+            est_m = estimated_m(dets)
+            very_close = max(area_ratio(d) for d in dets) >= CLOSE_OBJECT_AREA_RATIO or (
+                est_m is not None and est_m < VERY_CLOSE_ESTIMATED_M
+            )
+            hazard = is_hazard(label, dets)
             approaching = any(d.get("approaching") for d in dets)
             group_key = f"object:{label}:{position}:{'close' if very_close else 'far'}"
             # "approaching" is new information about an already-announced object: its own keys
@@ -232,6 +265,8 @@ class Announcer:
                 text = f"{noun.capitalize()} {'very close ' if very_close else ''}{position}"
             if position == "ahead" and has_distance:
                 text += f", {describe_distance(distance_cm)}"  # type: ignore[arg-type]
+            elif est_m is not None:
+                text += f", {describe_estimated_distance(est_m)}"
             text += "."
 
             urgent = hazard or (very_close and position == "ahead") or (approaching and position == "ahead")

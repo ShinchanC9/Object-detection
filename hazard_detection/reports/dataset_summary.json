@@ -1,0 +1,100 @@
+{
+  "classes": [
+    "stairs",
+    "pothole",
+    "door",
+    "pole"
+  ],
+  "data_yaml": "D:\\Object dection\\hazard_detection\\data\\hazards\\data.yaml",
+  "selected_records": 8684,
+  "downloaded": 8684,
+  "duplicates_dropped": 163,
+  "balance": {
+    "train": {
+      "images": 7033,
+      "classes": {
+        "stairs": {
+          "images": 2363,
+          "boxes": 3163
+        },
+        "pothole": {
+          "images": 2196,
+          "boxes": 3189
+        },
+        "door": {
+          "images": 2400,
+          "boxes": 3373
+        },
+        "pole": {
+          "images": 193,
+          "boxes": 193
+        }
+      }
+    },
+    "val": {
+      "images": 1488,
+      "classes": {
+        "stairs": {
+          "images": 500,
+          "boxes": 690
+        },
+        "pothole": {
+          "images": 450,
+          "boxes": 652
+        },
+        "door": {
+          "images": 500,
+          "boxes": 709
+        },
+        "pole": {
+          "images": 47,
+          "boxes": 50
+        }
+      }
+    }
+  },
+  "images_per_source_and_class": {
+    "openimages": {
+      "door": 2900,
+      "stairs": 2211
+    },
+    "rdd2022": {
+      "pothole": 2646
+    },
+    "rod": {
+      "stairs": 652,
+      "pole": 240
+    }
+  },
+  "sources": {
+    "rod": {
+      "name": "ROD-Dataset: Real-Time Obstacle Detection (YOLO)",
+      "url": "https://huggingface.co/datasets/ashirkhurram07/Obstacle-Detection-Dataset-YOLO",
+      "revision": "05e2d6f91dccad03935ebb172cd0f5ed84131a6b",
+      "license": "MIT (dataset card); the aggregated Roboflow Universe sources keep their original licenses",
+      "classes": {
+        "Stairs": "stairs",
+        "Electrical Pole": "pole"
+      }
+    },
+    "rdd2022": {
+      "name": "RDD2022 road damage, 4-class YOLO export (D40 pothole only)",
+      "url": "https://huggingface.co/datasets/dronefreak/RDD2022",
+      "revision": "992911b855dc45b5be66a6efcd11b9a04f660ed0",
+      "license": "CC BY-SA 4.0 (original: https://doi.org/10.6084/m9.figshare.21431547)",
+      "classes": {
+        "pothole (D40)": "pothole"
+      }
+    },
+    "openimages": {
+      "name": "Open Images V7 bounding boxes",
+      "url": "https://storage.googleapis.com/openimages/web/index.html",
+      "revision": "v5 validation/test + v6 train bbox CSVs",
+      "license": "Annotations CC BY 4.0; images listed by Google as CC BY 2.0",
+      "classes": {
+        "Stairs (/m/01lynh)": "stairs",
+        "Door (/m/02dgv)": "door"
+      }
+    }
+  }
+}

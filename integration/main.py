@@ -45,6 +45,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from config import DETECTION_INTERVAL_SEC, SERIAL_PORT  # noqa: E402
+from integration.ai_models import AIPipeline  # noqa: E402
 from integration.camera import CameraStream, create_camera  # noqa: E402
 from integration.detector import load_detector  # noqa: E402
 from integration.distance_sensor import create_sensor  # noqa: E402
@@ -78,6 +79,8 @@ class SmartSpectaclesApp:
         ocr_reader: Any = None,
         beeps: bool = True,
         clips: bool = True,
+        hazards: str = "none",
+        depth: str = "none",
     ) -> None:
         self.display = display
         self._stop = threading.Event()
@@ -127,6 +130,8 @@ class SmartSpectaclesApp:
             self.detector, self.detector_name = load_detector(detector, detector_options)
         except Exception as exc:  # noqa: BLE001 - a bad --detector spec must not stop the app
             self.detector, self.detector_name = None, f"failed: {exc}"
+        # Optional AI add-ons (hazard model, depth): load in the background, never block startup
+        self.ai = AIPipeline(hazards=hazards, depth=depth, on_log=self._log)
         self.ocr = OCRService(self._on_ocr_result, languages=languages, reader=ocr_reader) if ocr_enabled else None
         self._detection_thread = threading.Thread(target=self._detection_loop, name="detection", daemon=True)
 
@@ -153,6 +158,7 @@ class SmartSpectaclesApp:
         self.camera.start()
         if self.sensor is not None:
             self.sensor.start()
+        self.ai.start()
         if self.detector is None:
             self.announcer.announce_status("detector_unavailable")
         else:
@@ -320,6 +326,8 @@ class SmartSpectaclesApp:
                 last_id = frame_id
                 try:
                     detections = self.detector.detect(frame)
+                    distance = self.sensor.get_distance("front") if self.sensor is not None else None
+                    detections = self.ai.augment(frame, detections, front_cm=distance)
                     self._detection_ms.append((time.monotonic() - t0) * 1000.0)
                     self._detection_failures = 0
                     self.detection_runs += 1
@@ -327,7 +335,6 @@ class SmartSpectaclesApp:
                     del self._detection_times[:-30]
                     self.last_detections = detections
                     h, w = frame.shape[:2]
-                    distance = self.sensor.get_distance("front") if self.sensor is not None else None
                     self.announcer.announce_objects(detections, w, h, distance_cm=distance, source_time=frame_time)
                 except Exception as exc:  # noqa: BLE001
                     self._detection_failures += 1
@@ -361,11 +368,18 @@ class SmartSpectaclesApp:
                 if det.get("bbox") is None:
                     continue
                 x1, y1, x2, y2 = (int(v * scale) for v in det["bbox"])
-                color = (0, 0, 255) if det.get("approaching") else (0, 220, 0)
+                if det.get("approaching"):
+                    color = (0, 0, 255)
+                elif det.get("hazard"):
+                    color = (0, 140, 255)  # orange: hazard model
+                else:
+                    color = (0, 220, 0)
                 label = det["label"]
                 if det.get("track_id") is not None:
                     label += f" #{det['track_id']}"
                 label += f" {det['confidence']:.2f}"
+                if det.get("distance_m") is not None:
+                    label += f" {det['distance_m']:.1f}m"
                 cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
                 cv2.putText(canvas, label, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
         h, w = canvas.shape[:2]
@@ -440,6 +454,7 @@ class SmartSpectaclesApp:
             "detector": self.detector_name,
             "detection_runs": self.detection_runs,
             "detection_fps": round(self.detection_fps, 1),
+            "ai": self.ai.summary(),
             "camera_frames": self.camera.frames_read,
             "sensor_readings": getattr(self.sensor, "readings", 0),
             "alerts": dict(self.alerts.stats),
@@ -466,6 +481,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="serial port (COM3, /dev/ttyUSB0), http:// URL of the ESP32 distance endpoint, 'sim' or 'none'")
     p.add_argument("--detector", default="auto",
                    help="'auto', 'yolo', 'sim', 'none', or Member 2's 'package.module:ClassName'")
+    p.add_argument("--hazards", default="auto",
+                   help="hazard model (stairs, potholes, ...): 'auto', 'none' or a weights path")
+    p.add_argument("--depth", default="auto",
+                   help="AI distance estimation: 'auto', 'none' or a Hugging Face model id")
     p.add_argument("--conf", type=float, default=None, help="detector confidence threshold (Member 2's ObjectDetector)")
     p.add_argument("--imgsz", type=int, default=None, help="detector input size, e.g. 320 or 416")
     p.add_argument("--tts", default="auto", choices=["auto", "pyttsx3", "console"])
@@ -498,6 +517,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         log_path=args.log,
         beeps=not args.no_beeps,
         clips=not args.no_clips,
+        hazards=args.hazards,
+        depth=args.depth,
     )
     app.mode = args.mode
     if args.auto_ocr:

@@ -6,6 +6,7 @@
 | 2 | Object detection (YOLOv8n + ByteTrack) | `detection/` (used by the app), `computer_vision/` (standalone demo, [README](computer_vision/README.md)) |
 | 3 | OCR & text recognition | `ocr/` |
 | 4 | Text-to-speech, alerts & system integration | `voice/`, `integration/` ([jump](#member-4-text-to-speech--system-integration)) |
+| AI add-ons | Hazard model, AI distance estimation | `hazard_detection/`, `depth/` |
 
 # Member 3: OCR & Text Recognition
 
@@ -163,6 +164,30 @@ Keys (window, or type + Enter in the console with `--no-display`):
 
 If the ESP32 sends a line `OCR` over serial (for example from a push button), it also triggers text reading.
 Options: `--no-beeps`, `--no-clips` (speak everything live), `--detector yolo` (YOLOv8n + ByteTrack fallback).
+
+## AI add-ons: hazards and distances
+
+Two extra models run after Member 2's detector on every frame. Both are optional and load in the background. If one is missing or fails, only that feature is switched off, and the reason is shown under `"ai"` in the run summary.
+
+| Add-on | Folder | What the user hears | Cost per frame (RTX 3050) |
+|---|---|---|---|
+| Hazard model (YOLOv8n fine-tuned on stairs, potholes, ...) | `hazard_detection/` | "Stairs ahead, about 2.5 metres." (urgent, like vehicles) | see `hazard_detection/README.md` |
+| AI distance (Depth Anything V2 Metric Indoor Small) | `depth/` | every object gets "about N metres" (half-metre steps; "less than 1 metre"; nothing beyond 6 m) | ~36 ms (FP16, 518 px) |
+
+- **Which distance is spoken:** the ToF sensor is used for objects straight ahead whenever it has a reading. The AI estimate is used everywhere else.
+- **Calibration:** each front ToF reading within 2 m recalibrates the AI depth scale. Uncalibrated estimates can be off by tens of percent; see `depth/README.md`.
+- **On screen:** hazard boxes are orange, objects that are getting closer are red, and each label shows its distance (`person #3 0.91 2.4m`).
+- **Options:** `--hazards auto|none|<weights.pt>`, `--depth auto|none|indoor|outdoor|<hub id>`; `python app.py --no-ai` turns both off.
+- **First run:** the depth model is downloaded once (~95 MB) into `.cache/huggingface`.
+
+## ESP32 firmware: distance sensors and touch trigger
+
+`firmware/esp32/` (Member 1's sketch) reads **2× VL53L0X** distance sensors:
+- **Pins:** SDA = GPIO 14, SCL = GPIO 15, sensor B XSHUT = GPIO 13.
+- **Outputs:** JSON lines over USB serial (`python app.py --tof-port COM5`), and the same JSON at `http://192.168.4.1/distance` (`--tof-url`).
+- **Read-text trigger:** a bare jumper wire on **GPIO 2** acts as a touch button and reads text without a push button.
+
+Wiring, upload steps and how to test each sensor are in [firmware/esp32/README.md](firmware/esp32/README.md).
 
 ## Alert priorities (Task 3)
 

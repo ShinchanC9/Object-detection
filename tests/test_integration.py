@@ -43,6 +43,14 @@ from voice.tts_engine import ConsoleEngine  # noqa: E402
         ("0", ("invalid", None)),  # sensor error
         ("-1", ("invalid", None)),
         ("hello", ("invalid", None)),
+        # firmware log lines must never become distances (false "Stop" at every ESP32 reset)
+        ("=== AI Smart Spectacles: Member 1 (ESP32 + GC2145) ===", ("invalid", None)),
+        ("[READY] Stream URL  : http://192.168.4.1:81/stream", ("invalid", None)),
+        ("[CAM] PSRAM detected: YES (Free PSRAM: 4192123 bytes)", ("invalid", None)),
+        ("[CAM] Detected sensor PID: 0x2145", ("invalid", None)),
+        ("[WIFI] SoftAP started: SSID=SmartSpectacles-CAM, IP=192.168.4.1", ("invalid", None)),
+        ("F:65 L:40", ("distance", {"front": 65.0, "left": 40.0})),
+        ("range: 120 cm", ("distance", {"front": 120.0})),
         ("{broken", ("invalid", None)),
         ("", ("invalid", None)),
     ],

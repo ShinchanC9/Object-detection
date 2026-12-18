@@ -476,6 +476,9 @@ def integrated_argv(args: argparse.Namespace) -> list[str]:
             "--languages", *[x.strip() for x in args.lang.split(",") if x.strip()]]
     if args.cam_only:
         argv += ["--mode", "camera"]
+    no_ai = getattr(args, "no_ai", False)
+    argv += ["--hazards", "none" if no_ai else getattr(args, "hazards", "auto"),
+             "--depth", "none" if no_ai else getattr(args, "depth", "auto")]
     if args.no_voice:
         argv.append("--no-voice")
     if args.duration is not None:
@@ -505,6 +508,9 @@ def main() -> None:
     parser.add_argument("--conf", type=float, default=0.35, help="YOLO confidence threshold")
     parser.add_argument("--imgsz", type=int, default=320, help="YOLO input size (default 320)")
     parser.add_argument("--simple", action="store_true", help="Use the earlier single-loop live viewer")
+    parser.add_argument("--hazards", default="auto", help="Hazard AI (stairs, potholes...): auto, none or weights path")
+    parser.add_argument("--depth", default="auto", help="AI distance estimation: auto, none or model id")
+    parser.add_argument("--no-ai", action="store_true", help="Disable the hazard and depth AI add-ons")
     parser.add_argument("--duration", type=float, default=None, help="Live mode: stop after N seconds")
     args = parser.parse_args()
 
