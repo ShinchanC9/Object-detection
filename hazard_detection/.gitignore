@@ -1,0 +1,6 @@
+# Large, regenerable artefacts: datasets, training runs and model weights.
+data/
+runs/
+*.pt
+*.onnx
+*.engine

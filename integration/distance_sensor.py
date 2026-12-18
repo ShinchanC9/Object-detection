@@ -32,6 +32,11 @@ CommandCallback = Callable[[str], None]
 DIRECTIONS = ("front", "left", "right")
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 _DIRECTION_RE = re.compile(r"\b([FLR])\s*[:=]\s*(-?\d+(?:\.\d+)?)", re.IGNORECASE)
+# Whole-line formats only, so firmware log lines ("=== ... Member 1 ===", "[READY] http://192.168.4.1:81")
+# are never mistaken for distances.
+_NUM = r"-?\d+(?:\.\d+)?"
+_DIRECTIONAL_LINE_RE = re.compile(rf"\s*[FLR]\s*[:=]\s*{_NUM}(?:\s*[,; ]\s*[FLR]\s*[:=]\s*{_NUM})*\s*", re.IGNORECASE)
+_PLAIN_LINE_RE = re.compile(rf"\s*(?:(?:d|dist|distance|range)\s*[:= ]\s*)?({_NUM})\s*(cm|mm|m)?\s*", re.IGNORECASE)
 _COMMANDS = {"OCR": "ocr", "READ": "ocr", "BTN:OCR": "ocr", "BTN": "ocr"}
 _JSON_KEYS = {
     "front": ("front_distance", "front", "distance_cm", "distance", "cm", "d"),
@@ -85,16 +90,17 @@ def parse_line(line: str) -> tuple[str, Optional[object]]:
             if key is not None:
                 pairs[direction] = data[key]
         return _result(pairs)
-    directional = _DIRECTION_RE.findall(line)
-    if directional:
+    if _DIRECTIONAL_LINE_RE.fullmatch(line):
+        directional = _DIRECTION_RE.findall(line)
         return _result({_LETTER[letter.upper()]: value for letter, value in directional})
-    match = _NUMBER_RE.search(line)
+    match = _PLAIN_LINE_RE.fullmatch(line)
     if match is None:
-        return "invalid", None
-    value = float(match.group())
-    if "mm" in line.lower():
+        return "invalid", None  # log text, banners, URLs, ...
+    value = float(match.group(1))
+    unit = (match.group(2) or "cm").lower()
+    if unit == "mm":
         value /= 10.0
-    elif re.search(r"\d\s*m\b", line.lower()):
+    elif unit == "m":
         value *= 100.0
     return _result({"front": value})
 

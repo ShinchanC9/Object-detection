@@ -193,3 +193,32 @@ def test_http_distance_sensor():
     finally:
         sensor.stop()
         server.shutdown()
+
+
+class _ProcessFrameDetector:
+    """Shape of Member 2's computer_vision.detector.ObjectDetector (no YOLO needed)."""
+
+    def __init__(self, model_path="yolov8n.pt", confidence=0.35, image_size=640, device="auto"):
+        self.confidence, self.image_size = confidence, image_size
+
+    def process_frame(self, frame):
+        data = {"device": "0", "inference_ms": 9.5, "objects": [
+            {"class_id": 0, "class_name": "person", "confidence": 0.91,
+             "bbox_xyxy": [100.0, 50.0, 250.0, 420.0], "track_id": 1, "is_new": True}]}
+        return data, frame
+
+
+def test_computer_vision_process_frame_detector(monkeypatch):
+    import types
+    from integration.detector import load_detector
+
+    module = types.ModuleType("fake_cv_detector")
+    module.ObjectDetector = _ProcessFrameDetector
+    monkeypatch.setitem(sys.modules, "fake_cv_detector", module)
+
+    det, name = load_detector("fake_cv_detector:ObjectDetector", {"conf_threshold": 0.5, "imgsz": 320})
+    assert name.endswith(".process_frame")
+    assert det._fn.__self__.confidence == 0.5 and det._fn.__self__.image_size == 320  # options renamed
+    out = det.detect(np.zeros((480, 640, 3), np.uint8))
+    assert out == [{"label": "person", "confidence": 0.91, "bbox": [100.0, 50.0, 250.0, 420.0], "track_id": 1}]
+    assert det.last_info["inference_ms"] == 9.5

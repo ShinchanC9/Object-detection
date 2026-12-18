@@ -1,0 +1,689 @@
+{
+  "generated": "2026-12-18 00:34:42",
+  "host": {
+    "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+    "gpu_status_at_start": "NVIDIA GeForce RTX 3050 6GB Laptop GPU, 958 MiB, 6144 MiB, 0 %",
+    "torch": "2.14.1+cu126",
+    "python": "3.12.10",
+    "gpu_status_at_end": "NVIDIA GeForce RTX 3050 6GB Laptop GPU, 1132 MiB, 6144 MiB, 90 %"
+  },
+  "frame_size": [
+    320,
+    240
+  ],
+  "latency_method": "end-to-end DepthEstimator.estimate() on one 320x240 BGR frame from webcam0: 10 warm-up runs, then 100 timed runs per config (perf_counter; includes preprocessing, forward, upsampling, GPU->CPU copy)",
+  "sources": {
+    "esp32_cam": "not reachable at http://192.168.4.1/capture",
+    "webcam0": "3 frames (640x480 centre-cropped to 320x240)",
+    "ultralytics_assets": [
+      "bus.jpg",
+      "zidane.jpg"
+    ]
+  },
+  "ground_truth": "none measured. Webcam scenes show the user seated at the laptop (typical distance 0.5-0.8 m, assumed); bus.jpg/zidane.jpg are real photos with unknown true distances.",
+  "default_input_size": 518,
+  "models": {
+    "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf": {
+      "latency": [
+        {
+          "input_size": 252,
+          "network_input_hw": [
+            252,
+            336
+          ],
+          "fp16": true,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 11.67,
+          "p95_ms": 13.98,
+          "mean_ms": 11.94,
+          "vram_peak_allocated_mb": 112.2,
+          "vram_peak_reserved_mb": 148.0
+        },
+        {
+          "input_size": 308,
+          "network_input_hw": [
+            308,
+            406
+          ],
+          "fp16": true,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 14.68,
+          "p95_ms": 17.19,
+          "mean_ms": 14.95,
+          "vram_peak_allocated_mb": 127.5,
+          "vram_peak_reserved_mb": 164.0
+        },
+        {
+          "input_size": 364,
+          "network_input_hw": [
+            364,
+            490
+          ],
+          "fp16": true,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 17.17,
+          "p95_ms": 18.95,
+          "mean_ms": 17.32,
+          "vram_peak_allocated_mb": 146.9,
+          "vram_peak_reserved_mb": 186.0
+        },
+        {
+          "input_size": 518,
+          "network_input_hw": [
+            518,
+            686
+          ],
+          "fp16": true,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 36.18,
+          "p95_ms": 41.48,
+          "mean_ms": 36.98,
+          "vram_peak_allocated_mb": 214.5,
+          "vram_peak_reserved_mb": 274.0
+        },
+        {
+          "input_size": 252,
+          "network_input_hw": [
+            252,
+            336
+          ],
+          "fp16": false,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 15.04,
+          "p95_ms": 16.82,
+          "mean_ms": 15.38,
+          "vram_peak_allocated_mb": 181.2,
+          "vram_peak_reserved_mb": 222.0
+        },
+        {
+          "input_size": 308,
+          "network_input_hw": [
+            308,
+            406
+          ],
+          "fp16": false,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 21.22,
+          "p95_ms": 22.02,
+          "mean_ms": 21.33,
+          "vram_peak_allocated_mb": 202.2,
+          "vram_peak_reserved_mb": 244.0
+        },
+        {
+          "input_size": 364,
+          "network_input_hw": [
+            364,
+            490
+          ],
+          "fp16": false,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 32.53,
+          "p95_ms": 34.98,
+          "mean_ms": 32.83,
+          "vram_peak_allocated_mb": 229.4,
+          "vram_peak_reserved_mb": 304.0
+        },
+        {
+          "input_size": 518,
+          "network_input_hw": [
+            518,
+            686
+          ],
+          "fp16": false,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 77.86,
+          "p95_ms": 91.65,
+          "mean_ms": 81.38,
+          "vram_peak_allocated_mb": 315.0,
+          "vram_peak_reserved_mb": 452.0
+        }
+      ],
+      "max_depth_m": 20,
+      "scenes_at_default_size": {
+        "webcam0_0": {
+          "depth_p5_m": 1.01,
+          "depth_median_m": 1.98,
+          "depth_p95_m": 2.36,
+          "nearest_obstacle_center_m": 1.06,
+          "objects": [
+            {
+              "label": "person",
+              "bbox": [
+                8,
+                82,
+                317,
+                239
+              ],
+              "distance_m": 1.1
+            },
+            {
+              "label": "umbrella",
+              "bbox": [
+                45,
+                3,
+                81,
+                140
+              ],
+              "distance_m": 1.99
+            }
+          ]
+        },
+        "webcam0_1": {
+          "depth_p5_m": 1.02,
+          "depth_median_m": 1.96,
+          "depth_p95_m": 2.26,
+          "nearest_obstacle_center_m": 1.07,
+          "objects": [
+            {
+              "label": "person",
+              "bbox": [
+                8,
+                82,
+                317,
+                239
+              ],
+              "distance_m": 1.11
+            },
+            {
+              "label": "umbrella",
+              "bbox": [
+                43,
+                3,
+                81,
+                140
+              ],
+              "distance_m": 1.98
+            }
+          ]
+        },
+        "webcam0_2": {
+          "depth_p5_m": 1.04,
+          "depth_median_m": 1.94,
+          "depth_p95_m": 2.46,
+          "nearest_obstacle_center_m": 1.1,
+          "objects": [
+            {
+              "label": "person",
+              "bbox": [
+                8,
+                82,
+                317,
+                239
+              ],
+              "distance_m": 1.14
+            },
+            {
+              "label": "umbrella",
+              "bbox": [
+                43,
+                2,
+                81,
+                140
+              ],
+              "distance_m": 1.94
+            }
+          ]
+        },
+        "bus.jpg": {
+          "depth_p5_m": 2.84,
+          "depth_median_m": 4.79,
+          "depth_p95_m": 7.43,
+          "nearest_obstacle_center_m": 3.3,
+          "objects": [
+            {
+              "label": "bus",
+              "bbox": [
+                1,
+                0,
+                316,
+                201
+              ],
+              "distance_m": 4.55
+            },
+            {
+              "label": "person",
+              "bbox": [
+                22,
+                63,
+                80,
+                239
+              ],
+              "distance_m": 2.99
+            },
+            {
+              "label": "person",
+              "bbox": [
+                87,
+                65,
+                135,
+                239
+              ],
+              "distance_m": 3.35
+            },
+            {
+              "label": "person",
+              "bbox": [
+                273,
+                62,
+                319,
+                238
+              ],
+              "distance_m": 2.8
+            }
+          ]
+        },
+        "zidane.jpg": {
+          "depth_p5_m": 1.25,
+          "depth_median_m": 2.2,
+          "depth_p95_m": 3.47,
+          "nearest_obstacle_center_m": 1.4,
+          "objects": [
+            {
+              "label": "person",
+              "bbox": [
+                195,
+                13,
+                319,
+                238
+              ],
+              "distance_m": 1.83
+            },
+            {
+              "label": "person",
+              "bbox": [
+                0,
+                67,
+                314,
+                238
+              ],
+              "distance_m": 1.44
+            },
+            {
+              "label": "tie",
+              "bbox": [
+                89,
+                144,
+                119,
+                238
+              ],
+              "distance_m": 1.36
+            }
+          ]
+        }
+      },
+      "input_size_sensitivity": {
+        "labels": [
+          "person",
+          "umbrella"
+        ],
+        "252": {
+          "median_depth_ratio_vs_largest": 1.355,
+          "object_distances_m": [
+            1.71,
+            2.45
+          ]
+        },
+        "308": {
+          "median_depth_ratio_vs_largest": 1.317,
+          "object_distances_m": [
+            1.51,
+            2.31
+          ]
+        },
+        "364": {
+          "median_depth_ratio_vs_largest": 1.184,
+          "object_distances_m": [
+            1.35,
+            2.12
+          ]
+        },
+        "518": {
+          "median_depth_ratio_vs_largest": 1.0,
+          "object_distances_m": [
+            1.1,
+            1.99
+          ]
+        }
+      }
+    },
+    "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf": {
+      "latency": [
+        {
+          "input_size": 252,
+          "network_input_hw": [
+            252,
+            336
+          ],
+          "fp16": true,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 25.87,
+          "p95_ms": 33.48,
+          "mean_ms": 27.28,
+          "vram_peak_allocated_mb": 124.9,
+          "vram_peak_reserved_mb": 160.0
+        },
+        {
+          "input_size": 308,
+          "network_input_hw": [
+            308,
+            406
+          ],
+          "fp16": true,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 28.51,
+          "p95_ms": 31.32,
+          "mean_ms": 28.86,
+          "vram_peak_allocated_mb": 140.6,
+          "vram_peak_reserved_mb": 176.0
+        },
+        {
+          "input_size": 364,
+          "network_input_hw": [
+            364,
+            490
+          ],
+          "fp16": true,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 23.64,
+          "p95_ms": 37.85,
+          "mean_ms": 26.43,
+          "vram_peak_allocated_mb": 159.8,
+          "vram_peak_reserved_mb": 198.0
+        },
+        {
+          "input_size": 518,
+          "network_input_hw": [
+            518,
+            686
+          ],
+          "fp16": true,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 36.05,
+          "p95_ms": 46.41,
+          "mean_ms": 37.35,
+          "vram_peak_allocated_mb": 226.8,
+          "vram_peak_reserved_mb": 286.0
+        },
+        {
+          "input_size": 252,
+          "network_input_hw": [
+            252,
+            336
+          ],
+          "fp16": false,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 16.99,
+          "p95_ms": 22.78,
+          "mean_ms": 17.92,
+          "vram_peak_allocated_mb": 181.2,
+          "vram_peak_reserved_mb": 222.0
+        },
+        {
+          "input_size": 308,
+          "network_input_hw": [
+            308,
+            406
+          ],
+          "fp16": false,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 22.73,
+          "p95_ms": 28.94,
+          "mean_ms": 23.73,
+          "vram_peak_allocated_mb": 202.2,
+          "vram_peak_reserved_mb": 244.0
+        },
+        {
+          "input_size": 364,
+          "network_input_hw": [
+            364,
+            490
+          ],
+          "fp16": false,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 33.65,
+          "p95_ms": 35.87,
+          "mean_ms": 33.96,
+          "vram_peak_allocated_mb": 229.4,
+          "vram_peak_reserved_mb": 304.0
+        },
+        {
+          "input_size": 518,
+          "network_input_hw": [
+            518,
+            686
+          ],
+          "fp16": false,
+          "runs": 100,
+          "warmup": 10,
+          "median_ms": 77.11,
+          "p95_ms": 81.24,
+          "mean_ms": 77.32,
+          "vram_peak_allocated_mb": 315.0,
+          "vram_peak_reserved_mb": 452.0
+        }
+      ],
+      "max_depth_m": 80,
+      "scenes_at_default_size": {
+        "webcam0_0": {
+          "depth_p5_m": 3.5,
+          "depth_median_m": 5.07,
+          "depth_p95_m": 6.08,
+          "nearest_obstacle_center_m": 3.47,
+          "objects": [
+            {
+              "label": "person",
+              "bbox": [
+                8,
+                82,
+                317,
+                239
+              ],
+              "distance_m": 4.01
+            },
+            {
+              "label": "umbrella",
+              "bbox": [
+                45,
+                3,
+                81,
+                140
+              ],
+              "distance_m": 6.01
+            }
+          ]
+        },
+        "webcam0_1": {
+          "depth_p5_m": 3.43,
+          "depth_median_m": 4.92,
+          "depth_p95_m": 6.13,
+          "nearest_obstacle_center_m": 3.4,
+          "objects": [
+            {
+              "label": "person",
+              "bbox": [
+                8,
+                82,
+                317,
+                239
+              ],
+              "distance_m": 3.94
+            },
+            {
+              "label": "umbrella",
+              "bbox": [
+                43,
+                3,
+                81,
+                140
+              ],
+              "distance_m": 6.15
+            }
+          ]
+        },
+        "webcam0_2": {
+          "depth_p5_m": 3.4,
+          "depth_median_m": 4.65,
+          "depth_p95_m": 5.46,
+          "nearest_obstacle_center_m": 3.29,
+          "objects": [
+            {
+              "label": "person",
+              "bbox": [
+                8,
+                82,
+                317,
+                239
+              ],
+              "distance_m": 3.87
+            },
+            {
+              "label": "umbrella",
+              "bbox": [
+                43,
+                2,
+                81,
+                140
+              ],
+              "distance_m": 5.45
+            }
+          ]
+        },
+        "bus.jpg": {
+          "depth_p5_m": 5.51,
+          "depth_median_m": 8.31,
+          "depth_p95_m": 12.97,
+          "nearest_obstacle_center_m": 6.28,
+          "objects": [
+            {
+              "label": "bus",
+              "bbox": [
+                1,
+                0,
+                316,
+                201
+              ],
+              "distance_m": 8.19
+            },
+            {
+              "label": "person",
+              "bbox": [
+                22,
+                63,
+                80,
+                239
+              ],
+              "distance_m": 6.39
+            },
+            {
+              "label": "person",
+              "bbox": [
+                87,
+                65,
+                135,
+                239
+              ],
+              "distance_m": 6.41
+            },
+            {
+              "label": "person",
+              "bbox": [
+                273,
+                62,
+                319,
+                238
+              ],
+              "distance_m": 5.27
+            }
+          ]
+        },
+        "zidane.jpg": {
+          "depth_p5_m": 5.61,
+          "depth_median_m": 8.11,
+          "depth_p95_m": 11.53,
+          "nearest_obstacle_center_m": 5.55,
+          "objects": [
+            {
+              "label": "person",
+              "bbox": [
+                195,
+                13,
+                319,
+                238
+              ],
+              "distance_m": 6.84
+            },
+            {
+              "label": "person",
+              "bbox": [
+                0,
+                67,
+                314,
+                238
+              ],
+              "distance_m": 6.18
+            },
+            {
+              "label": "tie",
+              "bbox": [
+                89,
+                144,
+                119,
+                238
+              ],
+              "distance_m": 5.55
+            }
+          ]
+        }
+      },
+      "input_size_sensitivity": {
+        "labels": [
+          "person",
+          "umbrella"
+        ],
+        "252": {
+          "median_depth_ratio_vs_largest": 1.427,
+          "object_distances_m": [
+            5.33,
+            9.02
+          ]
+        },
+        "308": {
+          "median_depth_ratio_vs_largest": 1.373,
+          "object_distances_m": [
+            4.69,
+            8.69
+          ]
+        },
+        "364": {
+          "median_depth_ratio_vs_largest": 1.403,
+          "object_distances_m": [
+            4.85,
+            8.96
+          ]
+        },
+        "518": {
+          "median_depth_ratio_vs_largest": 1.0,
+          "object_distances_m": [
+            4.01,
+            6.01
+          ]
+        }
+      }
+    }
+  }
+}
