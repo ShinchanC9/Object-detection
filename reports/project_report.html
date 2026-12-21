@@ -1,0 +1,275 @@
+<title>Smart Spectacles report</title>
+<meta name="claude:search" content="Project report for AI Smart Spectacles, a wearable assistant for visually impaired people. It explains the system architecture, the voice alert system, the AI models for objects, hazards and distance, the ESP32-CAM firmware with distance sensors, test results and next steps. Laid out like a newspaper report with figures, tables and bar charts.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#10191e);--ink:light-dark(#121212,#e9eef1);--mute:light-dark(#4f5a61,#a7b4bc);--red:light-dark(#e3120b,#ff5a4f);--slate:light-dark(#2e6f8e,#7fbfdc);--panel:light-dark(#e3ecf0,#18252c);--rule:light-dark(#cfd8dd,#2a3a43)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;margin:0;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.in{max-width:1120px;margin:0 auto}
+h1,h2,h3{font-family:"Source Serif 4",Georgia,serif;font-weight:600;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,5vw,50px);max-width:20ch}
+h2{font-size:clamp(24px,3vw,32px);margin-bottom:14px}
+h3{font-size:19px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:70ch}
+.tab{display:inline-block;background:var(--red);color:#fff;font-weight:600;font-size:13px;padding:4px 10px;margin-bottom:18px}
+.lede{font-size:18px;color:var(--mute);max-width:62ch;margin-top:14px}
+.rule{border-top:2px solid var(--ink)}
+.alt{background:var(--panel)}
+.scroll{display:flex;gap:18px;overflow-x:auto;padding-block:12px;border-bottom:1px solid var(--rule);font-size:14px;white-space:nowrap}
+.scroll a{color:var(--slate);text-decoration:none;font-weight:500}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:0;border-top:1px solid var(--rule)}
+.fig{padding:16px 16px 16px 0;border-bottom:1px solid var(--rule)}
+.fig b{display:block;font-family:"Source Serif 4",Georgia,serif;font-size:clamp(30px,4vw,40px);line-height:1;color:var(--red)}
+.fig span{font-size:14px;color:var(--mute)}
+.flow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.4fr) auto minmax(0,1fr);gap:10px;align-items:stretch;margin-top:26px}
+.node{background:var(--panel);padding:16px;border-top:4px solid var(--slate)}
+.node.brain{border-top-color:var(--red)}
+.node ul{margin:6px 0 0;padding-left:18px;font-size:14px}
+.arrow{align-self:center;text-align:center;color:var(--mute);font-size:13px;line-height:1.2}
+.arrow i{display:block;font-style:normal;font-size:26px;color:var(--ink)}
+.alt .node{background:var(--bg)}
+@media(max-width:820px){.flow{grid-template-columns:1fr}.arrow i{transform:rotate(90deg)}}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:28px}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px 9px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:600}
+.bars{display:grid;gap:10px;margin-top:8px}
+.bar{display:grid;grid-template-columns:80px minmax(0,1fr) 48px;gap:10px;align-items:center;font-size:14px}
+.bar div{height:16px;background:var(--rule)}
+.bar div s{display:block;height:100%;background:var(--slate);text-decoration:none}
+.bar.top div s{background:var(--red)}
+.ok{color:var(--slate);font-weight:600}.todo{color:var(--red);font-weight:600}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.steps li{counter-increment:s;padding-left:38px;position:relative;max-width:70ch}
+.steps li::before{content:counter(s);position:absolute;left:0;top:0;width:26px;height:26px;border-radius:50%;background:var(--ink);color:var(--bg);font-size:13px;font-weight:600;display:grid;place-items:center}
+pre{background:var(--panel);padding:14px;overflow-x:auto;font-size:14px;margin:0 0 12px}
+.alt pre{background:var(--bg)}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+
+<header class="band">
+ <div class="in">
+  <span class="tab">Project report</span>
+  <h1>AI Smart Spectacles: a working prototype that sees, measures and speaks</h1>
+  <p class="lede">A camera and two distance sensors on the spectacles send what is in front of the wearer to a laptop, where AI finds people, objects and hazards, estimates how far away they are, reads text, and warns the wearer by voice and beeps. The full chain has been built, connected and tested live on real hardware.</p>
+  <div class="flow" aria-label="System overview">
+   <div class="node"><h3>On the spectacles</h3>ESP32-CAM board
+    <ul><li>GC2145 camera, 320×240</li><li>2 × VL53L0X distance sensors</li><li>Own Wi-Fi network</li><li>Power bank</li></ul></div>
+   <div class="arrow"><i>→</i>Wi-Fi<br>video + distances</div>
+   <div class="node brain"><h3>On the laptop: the AI</h3>RTX 3050 GPU
+    <ul><li>People &amp; objects: YOLOv8n + ByteTrack</li><li>Hazards: stairs, potholes, doors, poles</li><li>Distance estimate: Depth Anything V2</li><li>Text reading: EasyOCR</li></ul></div>
+   <div class="arrow"><i>→</i>alerts</div>
+   <div class="node"><h3>To the wearer</h3>Voice + beeps
+    <ul><li>"Stop. Obstacle, 40 centimetres."</li><li>"Stairs ahead, about 2 metres."</li><li>Beeps faster as things get closer</li></ul></div>
+  </div>
+ </div>
+</header>
+
+<nav class="band" style="padding-block:0">
+ <div class="in scroll">
+  <a href="#figures">Key figures</a><a href="#team">Who built what</a><a href="#voice">Voice system</a><a href="#ai">AI models</a><a href="#hardware">Hardware</a><a href="#tests">Testing</a><a href="#problems">Problems solved</a><a href="#next">Next steps</a><a href="#demo">Running the demo</a>
+ </div>
+</nav>
+
+<section class="band" id="figures">
+ <div class="in">
+  <h2>Key figures</h2>
+  <div class="figs">
+   <div class="fig"><b>7.7 FPS</b><span>live video from the ESP32-CAM over Wi-Fi</span></div>
+   <div class="fig"><b>16 ms</b><span>person/object detection per frame on the GPU (median)</span></div>
+   <div class="fig"><b>62 ms</b><span>objects + hazards + distance AI together per frame (median)</span></div>
+   <div class="fig"><b>0.22 s</b><span>until a spoken obstacle warning starts (95% of cases)</span></div>
+   <div class="fig"><b>0.67</b><span>hazard model accuracy, mAP50 on 1,488 test images</span></div>
+   <div class="fig"><b>135</b><span>automated tests, all passing</span></div>
+  </div>
+  <p class="note" style="margin-top:12px">The camera budget is 200 ms per frame at its frame rate, so all AI runs comfortably in real time. Figures were measured on the team laptop (RTX 3050 6 GB).</p>
+ </div>
+</section>
+
+<section class="band alt rule" id="team">
+ <div class="in">
+  <h2>Who built what</h2>
+  <div class="tw"><table class="stack">
+   <thead><tr><th>Member</th><th>Part</th><th>Where in the project</th></tr></thead>
+   <tbody>
+    <tr><td>Member 1</td><td>ESP32-CAM firmware and camera streaming</td><td>firmware/esp32, camera/</td></tr>
+    <tr><td>Member 2</td><td>Object detection and tracking (YOLOv8n + ByteTrack)</td><td>detection/, computer_vision/</td></tr>
+    <tr><td>Member 3</td><td>Text reading (EasyOCR): signs, boards, documents</td><td>ocr/</td></tr>
+    <tr><td>Member 4</td><td>Voice and alert system, integration of all parts into one app, hazard and distance AI, distance-sensor firmware, testing</td><td>voice/, integration/, hazard_detection/, depth/, app.py</td></tr>
+   </tbody>
+  </table></div>
+ </div>
+</section>
+
+<section class="band" id="voice">
+ <div class="in">
+  <h2>Voice and alert system: the right message, first, without delay</h2>
+  <div class="cols">
+   <div>
+    <p>A blind user can only listen to one thing at a time, so every message goes through a <b>priority queue</b>:</p>
+    <div class="tw"><table class="stack">
+     <thead><tr><th>Priority</th><th>Example</th><th>Behaviour</th></tr></thead>
+     <tbody>
+      <tr><td>Critical</td><td>"Stop. Obstacle, 40 centimetres."</td><td>Interrupts anything being spoken; faster voice</td></tr>
+      <tr><td>High</td><td>"Person approaching ahead."</td><td>Jumps the queue</td></tr>
+      <tr><td>Normal</td><td>"Two chairs on your left."</td><td>Combined into one sentence per scene</td></tr>
+      <tr><td>Low</td><td>"Camera connected."</td><td>Spoken only when nothing else is waiting</td></tr>
+     </tbody>
+    </table></div>
+   </div>
+   <div>
+    <h3>What keeps it fast and calm</h3>
+    <ul>
+     <li><b>No repeats:</b> each tracked object is announced once; old messages expire before they become wrong.</li>
+     <li><b>Beeps like a parking sensor:</b> start within milliseconds and speed up as an obstacle gets closer, left/right panned in earphones.</li>
+     <li><b>Pre-recorded warnings:</b> fixed phrases are rendered once and played instantly, instead of being synthesised each time.</li>
+     <li><b>Low-latency audio:</b> Windows WASAPI output at 22 ms instead of 93 ms.</li>
+    </ul>
+    <h3 style="margin-top:16px">Time to speak a critical warning</h3>
+    <div class="bars">
+     <div class="bar"><span>Before</span><div><s style="width:100%"></s></div><span>3.16 s</span></div>
+     <div class="bar top"><span>After</span><div><s style="width:53%"></s></div><span>1.69 s</span></div>
+    </div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt rule" id="ai">
+ <div class="in">
+  <h2>AI models: beyond "what is it" to "is it dangerous, and how far"</h2>
+  <div class="cols">
+   <div>
+    <h3>Hazard model (trained by us)</h3>
+    <p>The standard model knows 80 everyday objects but not the hazards that matter most to a blind pedestrian. We trained a YOLOv8n model on <b>8,521 public images</b> (ROD obstacle set, RDD2022 road damage, Open Images), with extra blur, low light and compression to imitate the spectacles' camera. Training took 55 minutes on the laptop GPU; the model runs in about 9 ms per frame.</p>
+    <p class="note">Accuracy per class (mAP50, validation set):</p>
+    <div class="bars">
+     <div class="bar top"><span>Stairs</span><div><s style="width:80.1%"></s></div><span>0.80</span></div>
+     <div class="bar"><span>Pothole</span><div><s style="width:70.4%"></s></div><span>0.70</span></div>
+     <div class="bar"><span>Pole</span><div><s style="width:66.3%"></s></div><span>0.66</span></div>
+     <div class="bar"><span>Door</span><div><s style="width:52.9%"></s></div><span>0.53</span></div>
+    </div>
+    <p style="margin-top:12px">At the camera's own 320×240 resolution, stairs were found in <b>29 of 40</b> test images.</p>
+   </div>
+   <div>
+    <h3>Distance from the camera image</h3>
+    <p>The two distance sensors only look straight ahead and reach 2 m. To give every detected object a distance, a depth AI (<b>Depth Anything V2 Metric Indoor Small</b>) estimates metres from the camera image in about 36 ms. When the front sensor measures something within 2 m, it corrects the AI's scale automatically.</p>
+    <p>The wearer hears approximate distances, rounded to half a metre: "Person on your left, about 4 metres."</p>
+    <h3 style="margin-top:16px">Text reading</h3>
+    <p>Pressing a key (or later, touching a wire on the frame) takes a sharper photo from the camera and reads signs, boards and documents aloud, with a special mode for large boards.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="hardware">
+ <div class="in">
+  <h2>Hardware and firmware</h2>
+  <div class="cols">
+   <div>
+    <p>The ESP32-CAM runs our firmware: it streams video, serves a sharp photo for text reading, and reads both distance sensors 20 times a second. Everything is reachable on its own Wi-Fi network <b>SmartSpectacles-CAM</b>.</p>
+    <div class="tw"><table class="stack">
+     <thead><tr><th>Sensor pin</th><th>Sensor A</th><th>Sensor B</th><th>ESP32-CAM</th></tr></thead>
+     <tbody>
+      <tr><td>VIN</td><td>yes</td><td>yes</td><td>3V3</td></tr>
+      <tr><td>GND</td><td>yes</td><td>yes</td><td>GND</td></tr>
+      <tr><td>SDA</td><td>yes</td><td>yes</td><td>IO14</td></tr>
+      <tr><td>SCL</td><td>yes</td><td>yes</td><td>IO15</td></tr>
+      <tr><td>XSHUT</td><td>—</td><td>yes</td><td>IO13</td></tr>
+     </tbody>
+    </table></div>
+   </div>
+   <div>
+    <h3>Verified on the board</h3>
+    <ul>
+     <li><span class="ok">Working:</span> GC2145 camera at 7.7 FPS, Wi-Fi network, photo for text reading.</li>
+     <li><span class="ok">Working:</span> both VL53L0X sensors detected and measuring.</li>
+     <li><span class="ok">Working:</span> live demo — person detected (79% confidence) with voice output.</li>
+     <li><span class="todo">Pending:</span> touch wire on GPIO 2 to trigger text reading (not attached yet; keyboard used instead).</li>
+    </ul>
+    <h3 style="margin-top:16px">Power lesson</h3>
+    <p>Camera plus Wi-Fi draws bursts of about 0.5 A. From the laptop's USB port the board crashed or went silent; from a <b>power bank</b> it runs stably. The laptop is now used only for uploading code.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt rule" id="tests">
+ <div class="in">
+  <h2>Testing</h2>
+  <div class="tw"><table class="stack">
+   <thead><tr><th>Test</th><th>Result</th></tr></thead>
+   <tbody>
+    <tr><td>Automated tests (voice, alerts, integration, sensors, AI, OCR)</td><td class="ok">135 passed</td></tr>
+    <tr><td>Simulated full system (camera, sensor and detector simulated)</td><td class="ok">Passed: obstacle warnings, text reading, disconnection alerts</td></tr>
+    <tr><td>Live camera + GPU detection</td><td class="ok">16 ms per frame (median), 47 ms worst case</td></tr>
+    <tr><td>Objects + hazards + distance AI together</td><td class="ok">62 ms per frame (median), 78 ms (95%)</td></tr>
+    <tr><td>Live run with every model loaded</td><td class="ok">225 detection runs in 20 s, no errors</td></tr>
+    <tr><td>Firmware build (Arduino IDE, ESP32 package 4.0.0)</td><td class="ok">Compiles, uploads, verified on the new board</td></tr>
+   </tbody>
+  </table></div>
+ </div>
+</section>
+
+<section class="band" id="problems">
+ <div class="in">
+  <h2>Problems we found and solved</h2>
+  <div class="tw"><table class="stack">
+   <thead><tr><th>Problem</th><th>Cause</th><th>Fix</th></tr></thead>
+   <tbody>
+    <tr><td>Warnings took over 3 s to speak</td><td>Speech engine pauses and slow audio path</td><td>Pre-recorded phrases, faster urgent voice, WASAPI audio</td></tr>
+    <tr><td>False "Stop, 1 centimetre" whenever the board restarted</td><td>The board's start-up messages contain numbers</td><td>Only complete distance messages are accepted</td></tr>
+    <tr><td>All tests stopped running after a code upload</td><td>Files uploaded to the wrong folder through the GitHub website</td><td>Moved into computer_vision/ and restored shared files</td></tr>
+    <tr><td>Preview window would not open</td><td>Text-reading library installed a window-less OpenCV</td><td>Replaced it with the standard OpenCV</td></tr>
+    <tr><td>ESP32-CAM crashed when Wi-Fi started</td><td>Laptop USB could not supply enough current</td><td>Power bank for running; low-power option in firmware</td></tr>
+   </tbody>
+  </table></div>
+ </div>
+</section>
+
+<section class="band alt rule" id="next">
+ <div class="in">
+  <h2>Limitations and next steps</h2>
+  <div class="cols">
+   <div>
+    <h3>Known limitations</h3>
+    <ul>
+     <li>The AI runs on a laptop; the board is too small for it.</li>
+     <li>Hazard accuracy was measured on internet photos; real footage from the spectacles will likely score lower.</li>
+     <li>Not yet covered: kerbs, wet floors, manholes (no free training data); doors are found less reliably.</li>
+     <li>AI distances are approximate until the front sensor calibrates them.</li>
+    </ul>
+   </div>
+   <div>
+    <h3>Next steps</h3>
+    <ol class="steps">
+     <li>Attach the touch wire and enable text reading from the frame.</li>
+     <li>Mount camera, sensors and power bank on the spectacles; add earphones.</li>
+     <li>Walk tests indoors and outdoors to tune distances, beeps and voice timing.</li>
+     <li>Record footage from the spectacles and retrain the hazard model on it.</li>
+    </ol>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="demo">
+ <div class="in">
+  <h2>Running the demo</h2>
+  <ol class="steps" style="margin-bottom:16px">
+   <li>Power the spectacles board from the power bank and wait about 25 seconds.</li>
+   <li>Connect the laptop's Wi-Fi to <b>SmartSpectacles-CAM</b>.</li>
+   <li>Start the app in a terminal:</li>
+  </ol>
+  <pre><code>cd "D:\Object dection"
+.\.venv\Scripts\python.exe app.py --source http://192.168.4.1:81/stream --tof-url http://192.168.4.1/distance</code></pre>
+  <p>Keys in the video window: <b>space</b> read text, <b>l</b> large board, <b>v</b> voice on/off, <b>1</b>/<b>2</b> camera only / detection, <b>q</b> quit.</p>
+ </div>
+</section>
+<script>{new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})}</script>
