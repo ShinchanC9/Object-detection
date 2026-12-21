@@ -47,6 +47,26 @@ const char* AP_SSID       = "SmartSpectacles-CAM";
 const char* AP_PASSWORD   = "spectacles123";
 const char* MDNS_HOST     = "spectacles";  // http://spectacles.local:81/stream
 
+// ==================== 2b. LOW-POWER MODE ====================
+// For ESP32-CAM boards that crash or restart when Wi-Fi starts (weak USB power, missing
+// capacitor, tired 3.3V regulator). Wi-Fi start-up pulls a burst of ~400 mA; these settings
+// shrink that burst and separate it from the camera's start-up current.
+//   - Wi-Fi transmit power 8.5 dBm instead of 19.5 dBm (plenty for a laptop a few metres away)
+//   - CPU 160 MHz instead of 240 MHz
+//   - camera clock 10 MHz instead of 20 MHz (enough for 320x240 at the camera's ~5-7 FPS)
+//   - Wi-Fi is started BEFORE the camera, with a pause in between
+// Set to 0 on a board with a solid 5 V supply to get full Wi-Fi range and camera speed.
+#define LOW_POWER_MODE 0
+#if LOW_POWER_MODE
+  #define WIFI_TX_POWER   WIFI_POWER_8_5dBm
+  #define CPU_FREQ_MHZ    160
+  #define CAM_XCLK_MHZ    10
+#else
+  #define WIFI_TX_POWER   WIFI_POWER_19_5dBm
+  #define CPU_FREQ_MHZ    240
+  #define CAM_XCLK_MHZ    20
+#endif
+
 // ==================== 3. GC2145 TUNING DEFAULTS ====================
 // GC2145 natively outputs YUV422 or RGB565. YUV422 is usually faster to JPEG-encode.
 // If colors appear wrong/swapped on your specific GC2145 module, switch to PIXFORMAT_RGB565.
@@ -64,7 +84,7 @@ static framesize_t current_framesize = FRAMESIZE_QVGA;
 static uint8_t current_jpg_quality = 70;
 
 // XCLK frequency in Hz (20 MHz gives best FPS; drop to 16000000 or 12000000 if image tears)
-static int current_xclk_mhz = 20;
+static int current_xclk_mhz = CAM_XCLK_MHZ;
 
 // ==================== 4. DISTANCE SENSORS + TOUCH TRIGGER ====================
 // 2x VL53L0X on their own I2C bus (SDA 14, SCL 15, sensor B XSHUT 13) and a touch pad on GPIO 2.
@@ -514,11 +534,13 @@ static void start_camera_servers() {
 // ==================== WI-FI CONNECTION & RECONNECT ====================
 
 static void setup_wifi() {
-  WiFi.setSleep(false);  // Critical: disable Wi-Fi modem sleep to prevent stream jitter
-
   if (strlen(WIFI_SSID) > 0 && strcmp(WIFI_SSID, "YOUR_WIFI_SSID") != 0) {
     WiFi.mode(WIFI_STA);
+    WiFi.setTxPower(WIFI_TX_POWER);  // before the radio transmits: smaller current burst
+    WiFi.setSleep(false);  // Critical: disable Wi-Fi modem sleep to prevent stream jitter
+    Serial.println("[WIFI] Radio on (station mode).");
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    WiFi.setTxPower(WIFI_TX_POWER);
     Serial.printf("[WIFI] Connecting to %s", WIFI_SSID);
 
     unsigned long start = millis();
@@ -541,25 +563,36 @@ static void setup_wifi() {
 
   // SoftAP fallback
   WiFi.mode(WIFI_AP);
+  WiFi.setTxPower(WIFI_TX_POWER);
+  WiFi.setSleep(false);
+  Serial.println("[WIFI] Radio on (access point mode).");
   WiFi.softAP(AP_SSID, AP_PASSWORD);
+  WiFi.setTxPower(WIFI_TX_POWER);
   ap_mode_active = true;
   Serial.printf("[WIFI] SoftAP started: SSID=%s, IP=%s\n",
                 AP_SSID, WiFi.softAPIP().toString().c_str());
 }
 
 void setup() {
+  setCpuFrequencyMhz(CPU_FREQ_MHZ);
   Serial.begin(115200);
   Serial.setDebugOutput(false);
   delay(500);
   Serial.println("\n=== AI Smart Spectacles: Member 1 (ESP32 + GC2145) ===");
+  Serial.printf("[BOOT] CPU %d MHz, low-power mode %s\n", getCpuFrequencyMhz(), LOW_POWER_MODE ? "ON" : "OFF");
 
   cam_mutex = xSemaphoreCreateMutex();
+
+  // Wi-Fi first, camera second: the two biggest current draws never start together,
+  // and the Wi-Fi network stays visible even if the camera fails (easier to diagnose).
+  setup_wifi();
+  delay(500);
   if (!init_camera()) {
     Serial.println("[FATAL] Camera init failed. Check board model and GC2145 ribbon cable.");
+    Serial.println("[FATAL] Wi-Fi stays on so /status can be reached; reset after fixing the camera.");
     while (true) { delay(1000); }
   }
 
-  setup_wifi();
   start_camera_servers();
 
   IPAddress ip = ap_mode_active ? WiFi.softAPIP() : WiFi.localIP();

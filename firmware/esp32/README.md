@@ -37,6 +37,15 @@ Boot sequence: GPIO 13 holds B off, A is moved from 0x29 to 0x30, then B is rele
 
 Define exactly one layout macro.
 
+## Power (important)
+
+Run the board from a **5V power bank or 2A phone charger**, not the laptop's USB port. Camera + Wi-Fi draw bursts of about 0.5 A. On laptop USB the board restarts at Wi-Fi start (`TG1WDT_SYS_RESET`), produces garbled serial output or goes silent. Use the laptop USB only for uploading.
+
+- `#define LOW_POWER_MODE 1` (section 2b) lowers Wi-Fi transmit power to 8.5 dBm, CPU to 160 MHz and the camera clock to 10 MHz. Use it only on a weak supply: it drops the stream from about 7.7 to about 3.6 FPS. The default is `0`.
+- Wi-Fi now starts **before** the camera, so the network stays visible even if the camera fails, and the two current bursts never overlap.
+- Upload mode on the ESP32-CAM-MB: if `Connecting...` fails, **hold IO0 while plugging the USB in**, then release it. After uploading, press RST.
+- `../SmartSpectacles_AllInOne/` is the same firmware as one `.ino` file for Arduino IDE (generated from this folder).
+
 ## Output contract (read by `integration/distance_sensor.py`)
 
 Serial at 115200 baud, one line about every 50 ms (20 Hz), centimetres as integers:
